@@ -1,0 +1,72 @@
+/*
+ * Tokens semánticos EUMAQUIMIN ERP (docs/architecture/frontend-architecture.md §5.1).
+ * Ningún componente debe usar colores crudos de Tailwind.
+ */
+:root {
+  --background: #f4f6f9;
+  --foreground: #243247;
+  --card: #ffffff;
+  --card-foreground: #243247;
+  --popover: #ffffff;
+  --popover-foreground: #243247;
+  --muted: #edf1f5;
+  --muted-foreground: #69788a;
+  --border: #dce3ea;
+  --input: #dce3ea;
+  --primary: #17365d;
+  --primary-foreground: #ffffff;
+  --secondary: #e6ecf3;
+  --secondary-foreground: #17365d;
+  --accent: #c5a04a;
+  --accent-foreground: #2c2412;
+  --success: #788f35;
+  --success-foreground: #ffffff;
+  --warning: #b07a1e;
+  --warning-foreground: #ffffff;
+  --destructive: #a33a32;
+  --destructive-foreground: #ffffff;
+  --info: #2f6690;
+  --info-foreground: #ffffff;
+  --ring: #37658f;
+  --sidebar: #17365d;
+  --sidebar-foreground: #e8edf4;
+  --sidebar-muted: #aebfd3;
+  --sidebar-active: #234b78;
+  --sidebar-border: #2b4c75;
+  --overlay: rgb(16 26 40 / 0.55);
+  --radius: 0.65rem;
+}
+
+.dark {
+  --background: #101a28;
+  --foreground: #e8edf4;
+  --card: #182638;
+  --card-foreground: #e8edf4;
+  --popover: #182638;
+  --popover-foreground: #e8edf4;
+  --muted: #203247;
+  --muted-foreground: #a8b5c5;
+  --border: #304256;
+  --input: #304256;
+  --primary: #234b78;
+  --primary-foreground: #e8edf4;
+  --secondary: #203247;
+  --secondary-foreground: #e8edf4;
+  --accent: #d9bd78;
+  --accent-foreground: #221c0d;
+  --success: #91a83b;
+  --success-foreground: #101a28;
+  --warning: #d6a64a;
+  --warning-foreground: #101a28;
+  --destructive: #d06a60;
+  --destructive-foreground: #101a28;
+  --info: #6fa3c8;
+  --info-foreground: #101a28;
+  --ring: #607d99;
+  --sidebar: #0c1624;
+  --sidebar-foreground: #e8edf4;
+  --sidebar-muted: #9fb0c4;
+  --sidebar-active: #1b3a5c;
+  --sidebar-border: #22364d;
+  --overlay: rgb(3 8 15 / 0.7);
+}

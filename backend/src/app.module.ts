@@ -1,0 +1,76 @@
+
+import { Module } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { JwtModule } from '@nestjs/jwt';
+import { ScheduleModule } from '@nestjs/schedule';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { APP_CONFIG_KEYS } from './config/app.config';
+import { validateEnvironment } from './config/env.validation';
+import { LoggerModule } from './common/logger/logger.module';
+import { PrismaModule } from './database/prisma.module';
+import { BranchScopeGuard } from './common/guards/branch-scope.guard';
+import { CsrfGuard } from './common/guards/csrf.guard';
+import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
+import { OriginGuard } from './common/guards/origin.guard';
+import { PermissionsGuard } from './common/guards/permissions.guard';
+import { SegregationOfDutiesGuard } from './common/guards/segregation-of-duties.guard';
+import { AuditModule } from './modules/audit/audit.module';
+import { AuthModule } from './modules/auth/auth.module';
+import { HealthModule } from './modules/health/health.module';
+import { IdempotencyInterceptor } from './modules/idempotency/idempotency.interceptor';
+import { IdempotencyModule } from './modules/idempotency/idempotency.module';
+import { UsersModule } from './modules/users/users.module';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+      cache: true,
+      envFilePath: ['.env.local', '.env'],
+      validate: validateEnvironment,
+    }),
+    LoggerModule,
+    PrismaModule,
+    ScheduleModule.forRoot(),
+    ThrottlerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        throttlers: [
+          {
+            ttl: config.get<number>(APP_CONFIG_KEYS.rateLimitTtlMs) ?? 60_000,
+            limit: config.get<number>(APP_CONFIG_KEYS.rateLimitLimit) ?? 300,
+          },
+        ],
+      }),
+    }),
+    JwtModule.registerAsync({
+      global: true,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        secret: config.getOrThrow<string>(APP_CONFIG_KEYS.jwtSecret),
+        signOptions: {
+          algorithm: 'HS256',
+          issuer: config.getOrThrow<string>(APP_CONFIG_KEYS.jwtIssuer),
+          audience: config.getOrThrow<string>(APP_CONFIG_KEYS.jwtAudience),
+        },
+      }),
+    }),
+    AuditModule,
+    UsersModule,
+    AuthModule,
+    IdempotencyModule,
+    HealthModule,
+  ],
+  providers: [
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_GUARD, useClass: OriginGuard },
+    { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: CsrfGuard },
+    { provide: APP_GUARD, useClass: PermissionsGuard },
+    { provide: APP_GUARD, useClass: BranchScopeGuard },
+    { provide: APP_GUARD, useClass: SegregationOfDutiesGuard },
+    { provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor },
+  ],
+})
+export class AppModule {}

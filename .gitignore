@@ -1,0 +1,94 @@
+
+# ==========================================
+# DEPENDENCIES
+# ==========================================
+node_modules/
+.pnp
+.pnp.js
+
+# ==========================================
+# BUILD OUTPUT
+# ==========================================
+dist/
+build/
+.next/
+out/
+*.tsbuildinfo
+
+# ==========================================
+# ENVIRONMENT AND SECRETS
+# ==========================================
+.env
+.env.*
+!.env.example
+
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+
+# Security finding R-SEC-01: must never be versioned
+importanteDatos.txt
+
+# ==========================================
+# LOGS AND RUNTIME DATA
+# ==========================================
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pids/
+*.pid
+*.seed
+*.pid.lock
+
+# ==========================================
+# TEST AND COVERAGE
+# ==========================================
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+
+# ==========================================
+# LOCAL STORAGE / BACKUPS
+# ==========================================
+storage/
+backups/
+tmp/
+temp/
+
+# ==========================================
+# DATABASE LOCAL FILES
+# ==========================================
+*.db
+*.sqlite
+*.sqlite3
+
+# Prisma local artefacts
+backend/prisma/dev.db
+
+# ==========================================
+# OS / EDITOR
+# ==========================================
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json.example
+
+# ==========================================
+# LOCAL DEVELOPMENT
+# ==========================================
+*.local
+*.swp
+*.swo
+*.bak
+*.orig
+# Internal development prompts
+prompt*.txt

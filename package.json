@@ -1,0 +1,15 @@
+{
+  "name": "eumaquimin-erp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "EUMAQUIMIN ERP - Fase 1 (fundación del sistema)",
+  "scripts": {
+    "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "dev:backend": "npm --prefix backend run start:dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "typecheck": "npm --prefix backend run typecheck && npm --prefix frontend run typecheck",
+    "lint": "npm --prefix backend run lint && npm --prefix frontend run lint",
+    "test": "npm --prefix backend run test && npm --prefix frontend run test"
+  }
+}
