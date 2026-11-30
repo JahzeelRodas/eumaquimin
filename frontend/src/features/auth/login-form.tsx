@@ -1,7 +1,8 @@
+
 'use client';
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Eye, EyeOff, Loader2, LockKeyhole, LogIn, Mail } from 'lucide-react';
+import { Eye, EyeOff, Loader2, LockKeyhole, LogIn, UserRound } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import * as React from 'react';
@@ -25,17 +26,19 @@ export function LoginForm({ nextPath, notice }: LoginFormProps): React.JSX.Eleme
   const router = useRouter();
   const [showPassword, setShowPassword] = React.useState(false);
   const [formError, setFormError] = React.useState<unknown>(null);
+
   const {
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
   } = useForm<LoginValues>({
     resolver: zodResolver(loginSchema),
-    defaultValues: { email: '', password: '' },
+    defaultValues: { identifier: '', password: '' },
   });
 
   async function onSubmit(values: LoginValues): Promise<void> {
     setFormError(null);
+
     try {
       await login(values);
       router.replace(nextPath);
@@ -67,9 +70,10 @@ export function LoginForm({ nextPath, notice }: LoginFormProps): React.JSX.Eleme
         <CardHeader>
           <CardTitle className="text-xl">Iniciar sesión</CardTitle>
           <CardDescription>
-            Ingrese con su cuenta corporativa para acceder al panel administrativo.
+            Ingrese con su correo electrónico o nombre de usuario para acceder al panel administrativo.
           </CardDescription>
         </CardHeader>
+
         <CardContent>
           <form className="space-y-4" onSubmit={handleSubmit(onSubmit)} noValidate>
             {notice ? (
@@ -93,21 +97,26 @@ export function LoginForm({ nextPath, notice }: LoginFormProps): React.JSX.Eleme
               </Alert>
             ) : null}
 
-            <FormField id="email" label="Correo electrónico" error={errors.email?.message} required>
+            <FormField
+              id="identifier"
+              label="Correo electrónico o nombre de usuario"
+              error={errors.identifier?.message}
+              required
+            >
               <div className="relative">
-                <Mail
+                <UserRound
                   className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
                   aria-hidden
                 />
                 <Input
-                  id="email"
-                  type="email"
+                  id="identifier"
+                  type="text"
                   autoComplete="username"
-                  placeholder="usuario@empresa.com"
+                  placeholder="usuario@empresa.com o jrodas"
                   className="pl-9"
-                  aria-invalid={Boolean(errors.email)}
-                  aria-describedby={errors.email ? 'email-error' : undefined}
-                  {...register('email')}
+                  aria-invalid={Boolean(errors.identifier)}
+                  aria-describedby={errors.identifier ? 'identifier-error' : undefined}
+                  {...register('identifier')}
                 />
               </div>
             </FormField>

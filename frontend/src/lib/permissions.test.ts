@@ -14,6 +14,7 @@ const baseUser: AuthenticatedUser = {
   email: 'ana@example.local',
   firstName: 'Ana',
   lastName: 'Torres',
+  username: 'atorres',
   status: 'ACTIVE',
   mustChangePassword: false,
   themePreference: 'SYSTEM',

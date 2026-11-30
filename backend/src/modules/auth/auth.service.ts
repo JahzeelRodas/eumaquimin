@@ -68,16 +68,19 @@ export class AuthService {
     private readonly config: ConfigService,
   ) {}
 
+
   async login(dto: LoginDto, meta: RequestMeta): Promise<AuthResult> {
-    const user = await this.usersService.findByEmail(dto.email);
+    const user = await this.usersService.findByIdentifier(dto.identifier);
     const now = new Date();
 
     if (!user) {
-      // Verificación ficticia para reducir la diferencia de tiempo entre usuario existente e inexistente.
+      // Verificación ficticia para reducir la diferencia de tiempo
+      // entre un usuario existente y uno inexistente.
       await argon2.verify(await this.getDummyHash(), dto.password).catch(() => false);
+
       throw new UnauthorizedError(
         'AUTH_INVALID_CREDENTIALS',
-        'Credenciales no válidas. Verifique su correo y contraseña.',
+        'Credenciales no válidas. Verifique su correo, nombre de usuario y contraseña.',
       );
     }
 
@@ -90,9 +93,10 @@ export class AuthService {
         afterData: { reason: 'USER_NOT_ACTIVE' },
         ...meta,
       });
+
       throw new UnauthorizedError(
         'AUTH_INVALID_CREDENTIALS',
-        'Credenciales no válidas. Verifique su correo y contraseña.',
+        'Credenciales no válidas. Verifique su correo, nombre de usuario y contraseña.',
       );
     }
 
@@ -100,15 +104,24 @@ export class AuthService {
       throw new AccountLockedError();
     }
 
-    const passwordValid = await argon2.verify(user.passwordHash, dto.password).catch(() => false);
+    const passwordValid = await argon2
+      .verify(user.passwordHash, dto.password)
+      .catch(() => false);
+
     if (!passwordValid) {
-      const maxAttempts = this.config.getOrThrow<number>(APP_CONFIG_KEYS.authMaxFailedAttempts);
-      const lockMinutes = this.config.getOrThrow<number>(APP_CONFIG_KEYS.authLockMinutes);
+      const maxAttempts = this.config.getOrThrow<number>(
+        APP_CONFIG_KEYS.authMaxFailedAttempts,
+      );
+      const lockMinutes = this.config.getOrThrow<number>(
+        APP_CONFIG_KEYS.authLockMinutes,
+      );
+
       const result = await this.usersService.registerFailedLogin(
         user.id,
         maxAttempts,
         lockMinutes,
       );
+
       await this.auditService.record({
         actorUserId: user.id,
         action: AUDIT_ACTIONS.loginFailed,
@@ -124,15 +137,17 @@ export class AuthService {
       if (result.lockedUntil && result.lockedUntil > new Date()) {
         throw new AccountLockedError();
       }
+
       throw new UnauthorizedError(
         'AUTH_INVALID_CREDENTIALS',
-        'Credenciales no válidas. Verifique su correo y contraseña.',
+        'Credenciales no válidas. Verifique su correo, nombre de usuario y contraseña.',
       );
     }
 
     await this.usersService.registerSuccessfulLogin(user.id);
 
     const refreshToken = this.tokenService.generateRefreshToken();
+
     const session = await this.sessionsService.createSession({
       userId: user.id,
       rawRefreshToken: refreshToken,
@@ -140,9 +155,16 @@ export class AuthService {
       ipAddress: meta.ipAddress,
       userAgent: meta.userAgent,
       familyId: randomUUID(),
-      maxSessions: this.config.getOrThrow<number>(APP_CONFIG_KEYS.authMaxSessions),
+      maxSessions: this.config.getOrThrow<number>(
+        APP_CONFIG_KEYS.authMaxSessions,
+      ),
     });
-    const accessToken = await this.tokenService.signAccessToken(user.id, session.id);
+
+    const accessToken = await this.tokenService.signAccessToken(
+      user.id,
+      session.id,
+    );
+
     const csrfToken = this.tokenService.generateCsrfToken();
 
     await this.auditService.record({
@@ -161,6 +183,7 @@ export class AuthService {
       csrfToken,
     };
   }
+
 
   async refresh(rawRefreshToken: string, meta: RequestMeta): Promise<AuthResult> {
     const hash = this.tokenService.hashToken(rawRefreshToken);

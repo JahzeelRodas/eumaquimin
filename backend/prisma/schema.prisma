@@ -1,9 +1,13 @@
 // EUMAQUIMIN ERP - Prisma schema
-// Fase 1: fundación de seguridad (usuarios, roles, permisos, sesiones, sucursales,
-// auditoría e idempotencia). Los módulos de negocio se añaden en fases posteriores.
+// Fase 1: seguridad, usuarios, roles, permisos, sesiones, sucursales,
+// auditoría e idempotencia.
+// Fase 2: organización, almacenes, socios, capital, empleados,
+// vendedores, clientes, proveedores y configuración.
+// Fase 3: catálogo de productos e inventario.
+// Fase 4: modelos preliminares de órdenes de venta.
 //
-// Nota: las garantías avanzadas que Prisma no expresa (triggers de inmutabilidad,
-// CHECK de expiración) se añaden al final de la migración SQL versionada.
+// Las restricciones CHECK, índices parciales y triggers que Prisma no
+// representa se mantienen en las migraciones SQL versionadas.
 
 generator client {
   provider = "prisma-client-js"
@@ -13,6 +17,10 @@ datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
 }
+
+// ============================================================================
+// ENUMS - FASE 1
+// ============================================================================
 
 enum UserStatus {
   ACTIVE
@@ -39,32 +47,160 @@ enum IdempotencyStatus {
   FAILED
 }
 
+// ============================================================================
+// ENUMS - FASE 2
+// ============================================================================
+
+enum WarehouseType {
+  CENTRAL
+  BRANCH
+  SECONDARY
+  SHOWROOM
+  WORKSHOP
+  TRANSIT
+  OTHER
+}
+
+enum PartnerStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum CapitalDirection {
+  INCREASE
+  DECREASE
+  NEUTRAL
+}
+
+enum CapitalMovementStatus {
+  DRAFT
+  CONFIRMED
+  CANCELLED
+}
+
+enum EmployeeStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum PartyStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum CustomerType {
+  PERSON
+  COMPANY
+}
+
+// ============================================================================
+// ENUMS - FASE 3: CATÁLOGO E INVENTARIO
+// ============================================================================
+
+enum ProductStatus {
+  ACTIVE
+  INACTIVE
+  DISCONTINUED
+}
+
+enum InventoryMovementType {
+  INITIAL_STOCK
+  ENTRY
+  EXIT
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  TRANSFER_IN
+  TRANSFER_OUT
+  COUNT_IN
+  COUNT_OUT
+  REVERSAL
+}
+
+enum InventoryMovementStatus {
+  DRAFT
+  CONFIRMED
+  CANCELLED
+}
+
+enum InventoryTransferStatus {
+  DRAFT
+  IN_TRANSIT
+  RECEIVED
+  CANCELLED
+}
+
+enum InventoryCountStatus {
+  DRAFT
+  IN_PROGRESS
+  COMPLETED
+  APPROVED
+  CANCELLED
+}
+
+// ============================================================================
+// ENUM - FASE 4
+// ============================================================================
+
+//enum OrderStatus {
+  //DRAFT
+  //CONFIRMED
+  //SHIPPED
+  //DELIVERED
+  //CANCELLED
+//}
+
+// ============================================================================
+// FASE 1 - USUARIOS Y SEGURIDAD
+// ============================================================================
+
 model User {
-  id                 String           @id @default(uuid(7)) @db.Uuid
-  email              String           @unique @db.VarChar(320)
-  passwordHash       String           @map("password_hash") @db.VarChar(255)
-  firstName          String           @map("first_name") @db.VarChar(100)
-  lastName           String           @map("last_name") @db.VarChar(100)
-  status             UserStatus       @default(ACTIVE)
-  mustChangePassword Boolean          @default(false) @map("must_change_password")
-  themePreference    ThemePreference  @default(SYSTEM) @map("theme_preference")
+  id                  String          @id @default(uuid(7)) @db.Uuid
+  email               String          @unique @db.VarChar(320)
+  username            String?         @unique @db.VarChar(50)
+  passwordHash        String          @map("password_hash") @db.VarChar(255)
+  firstName           String          @map("first_name") @db.VarChar(100)
+  lastName            String          @map("last_name") @db.VarChar(100)
+  status              UserStatus      @default(ACTIVE)
+  mustChangePassword  Boolean         @default(false) @map("must_change_password")
+  themePreference     ThemePreference @default(SYSTEM) @map("theme_preference")
   failedLoginAttempts Int             @default(0) @map("failed_login_attempts")
-  lockedUntil        DateTime?        @map("locked_until") @db.Timestamptz(6)
-  lastLoginAt        DateTime?        @map("last_login_at") @db.Timestamptz(6)
-  passwordChangedAt  DateTime?        @map("password_changed_at") @db.Timestamptz(6)
-  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
-  deletedAt          DateTime?        @map("deleted_at") @db.Timestamptz(6)
+  lockedUntil         DateTime?       @map("locked_until") @db.Timestamptz(6)
+  lastLoginAt         DateTime?       @map("last_login_at") @db.Timestamptz(6)
+  passwordChangedAt   DateTime?       @map("password_changed_at") @db.Timestamptz(6)
+  defaultBranchId     String?         @map("default_branch_id") @db.Uuid
+  createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt           DateTime?       @map("deleted_at") @db.Timestamptz(6)
 
   roles               UserRole[]
   branchAccess        UserBranchAccess[]
+  defaultBranch       Branch?              @relation("UserDefaultBranch", fields: [defaultBranchId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   sessions            Session[]
   passwordResetTokens PasswordResetToken[]
-  auditLogs           AuditLog[]             @relation("AuditActor")
+  auditLogs           AuditLog[]           @relation("AuditActor")
   idempotencyKeys     IdempotencyKey[]
+
+  responsibleWarehouses        Warehouse[]
+  approvedParticipationHistory PartnerParticipationHistory[]
+  createdCapitalMovements      CapitalMovement[]             @relation("CapitalMovementCreatedBy")
+  confirmedCapitalMovements    CapitalMovement[]             @relation("CapitalMovementConfirmedBy")
+  employee                     Employee?
+  seller                       Seller?
+  createdCustomers             Customer[]
+  updatedSettings              SystemSetting[]
+
+  // Relaciones de catálogo e inventario
+  createdProducts            Product[]           @relation("ProductCreatedBy")
+  createdInventoryMovements  InventoryMovement[] @relation("InventoryMovementCreatedBy")
+  approvedInventoryMovements InventoryMovement[] @relation("InventoryMovementApprovedBy")
+  createdInventoryTransfers  InventoryTransfer[] @relation("InventoryTransferCreatedBy")
+  receivedInventoryTransfers InventoryTransfer[] @relation("InventoryTransferReceivedBy")
+  createdInventoryCounts     InventoryCount[]    @relation("InventoryCountCreatedBy")
+  approvedInventoryCounts    InventoryCount[]    @relation("InventoryCountApprovedBy")
 
   @@index([status])
   @@index([deletedAt])
+  @@index([defaultBranchId])
   @@map("users")
 }
 
@@ -101,8 +237,8 @@ model Permission {
 }
 
 model RolePermission {
-  roleId       String @map("role_id") @db.Uuid
-  permissionId String @map("permission_id") @db.Uuid
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
@@ -124,6 +260,10 @@ model UserRole {
   @@map("user_roles")
 }
 
+// ============================================================================
+// FASE 1 Y 2 - SUCURSALES Y ACCESOS
+// ============================================================================
+
 model Branch {
   id        String   @id @default(uuid(7)) @db.Uuid
   code      String   @unique @db.VarChar(30)
@@ -134,7 +274,11 @@ model Branch {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  userAccess UserBranchAccess[]
+  userAccess     UserBranchAccess[]
+  defaultUsers   User[]             @relation("UserDefaultBranch")
+  warehouses     Warehouse[]
+  employees      Employee[]
+  sellerBranches SellerBranch[]
 
   @@index([isActive])
   @@map("branches")
@@ -152,6 +296,10 @@ model UserBranchAccess {
   @@index([branchId])
   @@map("user_branch_access")
 }
+
+// ============================================================================
+// FASE 1 - SESIONES
+// ============================================================================
 
 model Session {
   id                  String        @id @default(uuid(7)) @db.Uuid
@@ -190,6 +338,10 @@ model PasswordResetToken {
   @@index([expiresAt])
   @@map("password_reset_tokens")
 }
+
+// ============================================================================
+// FASE 1 - AUDITORÍA E IDEMPOTENCIA
+// ============================================================================
 
 model AuditLog {
   id          String   @id @default(uuid(7)) @db.Uuid
@@ -236,3 +388,642 @@ model IdempotencyKey {
   @@index([status])
   @@map("idempotency_keys")
 }
+
+// ============================================================================
+// FASE 2 - ALMACENES
+// ============================================================================
+
+model Warehouse {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  code            String        @unique @db.VarChar(30)
+  name            String        @db.VarChar(160)
+  type            WarehouseType @default(BRANCH)
+  branchId        String?       @map("branch_id") @db.Uuid
+  address         String?       @db.VarChar(300)
+  phone           String?       @db.VarChar(40)
+  responsibleId   String?       @map("responsible_id") @db.Uuid
+  isActive        Boolean       @default(true) @map("is_active")
+  isDefault       Boolean       @default(false) @map("is_default")
+  isSystem        Boolean       @default(false) @map("is_system")
+  allowOperations Boolean       @default(true) @map("allow_operations")
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  branch      Branch? @relation(fields: [branchId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  responsible User?   @relation(fields: [responsibleId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  // Relaciones de inventario
+  stocks             WarehouseStock[]
+  inventoryMovements InventoryMovement[]
+  outgoingTransfers  InventoryTransfer[] @relation("TransferSourceWarehouse")
+  incomingTransfers  InventoryTransfer[] @relation("TransferDestinationWarehouse")
+  inventoryCounts    InventoryCount[]
+
+  @@index([branchId, isActive])
+  @@index([responsibleId])
+  @@index([type])
+  @@map("warehouses")
+}
+
+// ============================================================================
+// FASE 2 - SOCIOS Y PARTICIPACIÓN
+// ============================================================================
+
+model Partner {
+  id               String        @id @default(uuid(7)) @db.Uuid
+  fullName         String        @map("full_name") @db.VarChar(200)
+  documentType     String?       @map("document_type") @db.VarChar(30)
+  documentNumber   String?       @unique @map("document_number") @db.VarChar(60)
+  email            String?       @db.VarChar(320)
+  phone            String?       @db.VarChar(40)
+  joinedAt         DateTime?     @map("joined_at") @db.Date
+  committedCapital Decimal       @default(0) @map("committed_capital") @db.Decimal(18, 2)
+  status           PartnerStatus @default(ACTIVE)
+  notes            String?       @db.Text
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt        DateTime?     @map("deleted_at") @db.Timestamptz(6)
+
+  participationHistory PartnerParticipationHistory[]
+  capitalMovements     CapitalMovement[]
+
+  @@index([status])
+  @@index([deletedAt])
+  @@map("partners")
+}
+
+model PartnerParticipationHistory {
+  id                       String    @id @default(uuid(7)) @db.Uuid
+  partnerId                String    @map("partner_id") @db.Uuid
+  participationPct         Decimal   @map("participation_pct") @db.Decimal(7, 4)
+  validFrom                DateTime  @map("valid_from") @db.Date
+  validTo                  DateTime? @map("valid_to") @db.Date
+  approvedByUserId         String?   @map("approved_by_user_id") @db.Uuid
+  supportDocumentReference String?   @map("support_document_reference") @db.VarChar(300)
+  notes                    String?   @db.Text
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  partner    Partner @relation(fields: [partnerId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  approvedBy User?   @relation(fields: [approvedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([partnerId, validFrom])
+  @@index([validTo])
+  @@map("partner_participation_history")
+}
+
+// ============================================================================
+// FASE 2 - TIPOS Y MOVIMIENTOS DE CAPITAL
+// ============================================================================
+
+model CapitalMovementType {
+  id        String           @id @default(uuid(7)) @db.Uuid
+  code      String           @unique @db.VarChar(60)
+  name      String           @db.VarChar(160)
+  direction CapitalDirection
+  isSystem  Boolean          @default(false) @map("is_system")
+  isActive  Boolean          @default(true) @map("is_active")
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  movements CapitalMovement[]
+
+  @@index([isActive])
+  @@map("capital_movement_types")
+}
+
+model CapitalMovement {
+  id                       String                @id @default(uuid(7)) @db.Uuid
+  partnerId                String                @map("partner_id") @db.Uuid
+  movementTypeId           String                @map("movement_type_id") @db.Uuid
+  direction                CapitalDirection
+  amount                   Decimal               @db.Decimal(18, 2)
+  currency                 String                @default("BOB") @db.Char(3)
+  movementDate             DateTime              @map("movement_date") @db.Date
+  description              String                @db.Text
+  status                   CapitalMovementStatus @default(DRAFT)
+  createdByUserId          String                @map("created_by_user_id") @db.Uuid
+  confirmedByUserId        String?               @map("confirmed_by_user_id") @db.Uuid
+  confirmedAt              DateTime?             @map("confirmed_at") @db.Timestamptz(6)
+  reversalOfId             String?               @unique @map("reversal_of_id") @db.Uuid
+  supportDocumentReference String?               @map("support_document_reference") @db.VarChar(300)
+  cancellationReason       String?               @map("cancellation_reason") @db.Text
+  createdAt                DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  partner      Partner             @relation(fields: [partnerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  movementType CapitalMovementType @relation(fields: [movementTypeId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  createdBy    User                @relation("CapitalMovementCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  confirmedBy  User?               @relation("CapitalMovementConfirmedBy", fields: [confirmedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  reversalOf CapitalMovement? @relation("CapitalMovementReversal", fields: [reversalOfId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  reversedBy CapitalMovement? @relation("CapitalMovementReversal")
+
+  @@index([partnerId, status])
+  @@index([movementTypeId])
+  @@index([movementDate])
+  @@index([status])
+  @@map("capital_movements")
+}
+
+// ============================================================================
+// FASE 2 - EMPLEADOS
+// ============================================================================
+
+model Employee {
+  id             String         @id @default(uuid(7)) @db.Uuid
+  code           String         @unique @db.VarChar(30)
+  firstName      String         @map("first_name") @db.VarChar(100)
+  lastName       String         @map("last_name") @db.VarChar(100)
+  documentType   String?        @map("document_type") @db.VarChar(30)
+  documentNumber String?        @unique @map("document_number") @db.VarChar(60)
+  position       String         @db.VarChar(120)
+  department     String?        @db.VarChar(120)
+  phone          String?        @db.VarChar(40)
+  email          String?        @db.VarChar(320)
+  branchId       String?        @map("branch_id") @db.Uuid
+  userId         String?        @unique @map("user_id") @db.Uuid
+  hireDate       DateTime?      @map("hire_date") @db.Date
+  status         EmployeeStatus @default(ACTIVE)
+  notes          String?        @db.Text
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt      DateTime?      @map("deleted_at") @db.Timestamptz(6)
+
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  seller Seller?
+
+  @@index([status])
+  @@index([branchId])
+  @@index([deletedAt])
+  @@map("employees")
+}
+
+// ============================================================================
+// FASE 2 - VENDEDORES Y SUCURSALES
+// ============================================================================
+
+model Seller {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  code       String   @unique @db.VarChar(30)
+  userId     String   @unique @map("user_id") @db.Uuid
+  employeeId String?  @unique @map("employee_id") @db.Uuid
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user     User           @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  employee Employee?      @relation(fields: [employeeId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  branches SellerBranch[]
+
+  @@index([isActive])
+  @@map("sellers")
+}
+
+model SellerBranch {
+  sellerId  String   @map("seller_id") @db.Uuid
+  branchId  String   @map("branch_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  seller Seller @relation(fields: [sellerId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@id([sellerId, branchId])
+  @@index([branchId])
+  @@map("seller_branches")
+}
+
+// ============================================================================
+// FASE 2 - CLIENTES Y CONTACTOS
+// ============================================================================
+
+model Customer {
+  id              String       @id @default(uuid(7)) @db.Uuid
+  type            CustomerType @default(COMPANY)
+  legalName       String       @map("legal_name") @db.VarChar(200)
+  tradeName       String?      @map("trade_name") @db.VarChar(200)
+  taxId           String?      @unique @map("tax_id") @db.VarChar(40)
+  documentType    String?      @map("document_type") @db.VarChar(30)
+  documentNumber  String?      @map("document_number") @db.VarChar(60)
+  phone           String?      @db.VarChar(40)
+  email           String?      @db.VarChar(320)
+  address         String?      @db.VarChar(300)
+  status          PartyStatus  @default(ACTIVE)
+  notes           String?      @db.Text
+  createdByUserId String?      @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt       DateTime?    @map("deleted_at") @db.Timestamptz(6)
+
+  createdBy User?             @relation(fields: [createdByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  contacts  CustomerContact[]
+
+  @@index([status])
+  @@index([legalName])
+  @@index([deletedAt])
+  @@map("customers")
+}
+
+model CustomerContact {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  name       String   @db.VarChar(160)
+  position   String?  @db.VarChar(120)
+  phone      String?  @db.VarChar(40)
+  email      String?  @db.VarChar(320)
+  isPrimary  Boolean  @default(false) @map("is_primary")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([customerId])
+  @@map("customer_contacts")
+}
+
+// ============================================================================
+// FASE 2 - PROVEEDORES Y CONTACTOS
+// ============================================================================
+
+model Supplier {
+  id        String      @id @default(uuid(7)) @db.Uuid
+  legalName String      @map("legal_name") @db.VarChar(200)
+  taxId     String?     @unique @map("tax_id") @db.VarChar(40)
+  country   String?     @db.VarChar(80)
+  address   String?     @db.VarChar(300)
+  phone     String?     @db.VarChar(40)
+  email     String?     @db.VarChar(320)
+  website   String?     @db.VarChar(200)
+  status    PartyStatus @default(ACTIVE)
+  notes     String?     @db.Text
+  createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime?   @map("deleted_at") @db.Timestamptz(6)
+
+  contacts SupplierContact[]
+
+  @@index([status])
+  @@index([legalName])
+  @@index([deletedAt])
+  @@map("suppliers")
+}
+
+model SupplierContact {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  supplierId String   @map("supplier_id") @db.Uuid
+  name       String   @db.VarChar(160)
+  position   String?  @db.VarChar(120)
+  phone      String?  @db.VarChar(40)
+  email      String?  @db.VarChar(320)
+  isPrimary  Boolean  @default(false) @map("is_primary")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([supplierId])
+  @@map("supplier_contacts")
+}
+
+// ============================================================================
+// FASE 2 - CONFIGURACIÓN DEL SISTEMA
+// ============================================================================
+
+model SystemSetting {
+  key             String   @id @db.VarChar(120)
+  value           Json     @db.JsonB
+  category        String   @db.VarChar(60)
+  description     String?  @db.Text
+  isSystem        Boolean  @default(false) @map("is_system")
+  updatedByUserId String?  @map("updated_by_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  updatedBy User? @relation(fields: [updatedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([category])
+  @@map("system_settings")
+}
+
+// ============================================================================
+// FASE 3 - CATÁLOGO: CATEGORÍAS
+// ============================================================================
+
+model Category {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  code        String    @unique @db.VarChar(60)
+  name        String    @db.VarChar(160)
+  description String?   @db.Text
+  parentId    String?   @map("parent_id") @db.Uuid
+  isActive    Boolean   @default(true) @map("is_active")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  parent   Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  children Category[] @relation("CategoryHierarchy")
+  products Product[]
+
+  @@index([parentId])
+  @@index([isActive])
+  @@index([deletedAt])
+  @@map("categories")
+}
+
+// ============================================================================
+// FASE 3 - CATÁLOGO: MARCAS
+// ============================================================================
+
+model Brand {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  code        String    @unique @db.VarChar(60)
+  name        String    @unique @db.VarChar(160)
+  description String?   @db.Text
+  isActive    Boolean   @default(true) @map("is_active")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  products Product[]
+
+  @@index([isActive])
+  @@index([deletedAt])
+  @@map("brands")
+}
+
+// ============================================================================
+// FASE 3 - CATÁLOGO: UNIDADES DE MEDIDA
+// ============================================================================
+
+model UnitOfMeasure {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  code          String   @unique @db.VarChar(30)
+  name          String   @db.VarChar(100)
+  symbol        String   @db.VarChar(20)
+  decimalPlaces Int      @default(2) @map("decimal_places")
+  description   String?  @db.Text
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  products Product[]
+  variants ProductVariant[]
+
+  @@index([isActive])
+  @@map("units_of_measure")
+}
+
+// ============================================================================
+// FASE 3 - CATÁLOGO: PRODUCTOS
+// ============================================================================
+
+model Product {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  code            String        @unique @db.VarChar(60)
+  name            String        @db.VarChar(200)
+  description     String?       @db.Text
+  categoryId      String        @map("category_id") @db.Uuid
+  brandId         String?       @map("brand_id") @db.Uuid
+  unitOfMeasureId String        @map("unit_of_measure_id") @db.Uuid
+  status          ProductStatus @default(ACTIVE)
+  isActive        Boolean       @default(true) @map("is_active")
+  createdByUserId String?       @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt       DateTime?     @map("deleted_at") @db.Timestamptz(6)
+
+  category      Category      @relation(fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  brand         Brand?        @relation(fields: [brandId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  unitOfMeasure UnitOfMeasure @relation(fields: [unitOfMeasureId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  createdBy     User?         @relation("ProductCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  variants ProductVariant[]
+
+  @@index([categoryId])
+  @@index([brandId])
+  @@index([unitOfMeasureId])
+  @@index([name])
+  @@index([status, isActive])
+  @@index([deletedAt])
+  @@map("products")
+}
+
+// ============================================================================
+// FASE 3 - CATÁLOGO: VARIANTES
+// Cada variante tiene SKU, unidad y stock propios.
+// Ejemplo: camisa azul talla M y camisa azul talla L.
+// ============================================================================
+
+model ProductVariant {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  productId       String    @map("product_id") @db.Uuid
+  sku             String    @unique @db.VarChar(80)
+  name            String    @db.VarChar(160)
+  attributes      Json      @default("{}") @db.JsonB
+  unitOfMeasureId String    @map("unit_of_measure_id") @db.Uuid
+  isDefault       Boolean   @default(false) @map("is_default")
+  isActive        Boolean   @default(true) @map("is_active")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  product       Product       @relation(fields: [productId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  unitOfMeasure UnitOfMeasure @relation(fields: [unitOfMeasureId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  barcodes           ProductBarcode[]
+  stocks             WarehouseStock[]
+  inventoryMovements InventoryMovement[]
+  transferItems      InventoryTransferItem[]
+  countItems         InventoryCountItem[]
+
+  @@index([productId])
+  @@index([unitOfMeasureId])
+  @@index([isActive])
+  @@index([deletedAt])
+  @@map("product_variants")
+}
+
+// ============================================================================
+// FASE 3 - CATÁLOGO: CÓDIGOS DE BARRAS
+// ============================================================================
+
+model ProductBarcode {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  variantId String   @map("variant_id") @db.Uuid
+  barcode   String   @unique @db.VarChar(120)
+  type      String?  @db.VarChar(30)
+  isPrimary Boolean  @default(false) @map("is_primary")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([variantId])
+  @@map("product_barcodes")
+}
+
+// ============================================================================
+// FASE 3 - INVENTARIO: EXISTENCIAS POR ALMACÉN Y VARIANTE
+// La cantidad disponible se calcula como quantity - reservedQuantity.
+// No se debe modificar directamente desde formularios.
+// ============================================================================
+
+model WarehouseStock {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  warehouseId      String   @map("warehouse_id") @db.Uuid
+  variantId        String   @map("variant_id") @db.Uuid
+  quantity         Decimal  @default(0) @db.Decimal(18, 4)
+  reservedQuantity Decimal  @default(0) @map("reserved_quantity") @db.Decimal(18, 4)
+  minStockLevel    Decimal? @map("min_stock_level") @db.Decimal(18, 4)
+  maxStockLevel    Decimal? @map("max_stock_level") @db.Decimal(18, 4)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  warehouse Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([warehouseId, variantId])
+  @@index([variantId])
+  @@index([warehouseId])
+  @@map("warehouse_stocks")
+}
+
+// ============================================================================
+// FASE 3 - INVENTARIO: TRANSFERENCIAS
+// ============================================================================
+
+model InventoryTransfer {
+  id                     String                  @id @default(uuid(7)) @db.Uuid
+  code                   String                  @unique @db.VarChar(40)
+  sourceWarehouseId      String                  @map("source_warehouse_id") @db.Uuid
+  destinationWarehouseId String                  @map("destination_warehouse_id") @db.Uuid
+  status                 InventoryTransferStatus @default(DRAFT)
+  notes                  String?                 @db.Text
+  createdByUserId        String                  @map("created_by_user_id") @db.Uuid
+  receivedByUserId       String?                 @map("received_by_user_id") @db.Uuid
+  createdAt              DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+  shippedAt              DateTime?               @map("shipped_at") @db.Timestamptz(6)
+  receivedAt             DateTime?               @map("received_at") @db.Timestamptz(6)
+  cancelledAt            DateTime?               @map("cancelled_at") @db.Timestamptz(6)
+  cancellationReason     String?                 @map("cancellation_reason") @db.Text
+
+  sourceWarehouse      Warehouse @relation("TransferSourceWarehouse", fields: [sourceWarehouseId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  destinationWarehouse Warehouse @relation("TransferDestinationWarehouse", fields: [destinationWarehouseId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  createdBy  User  @relation("InventoryTransferCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  receivedBy User? @relation("InventoryTransferReceivedBy", fields: [receivedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  items     InventoryTransferItem[]
+  movements InventoryMovement[]
+
+  @@index([sourceWarehouseId, status])
+  @@index([destinationWarehouseId, status])
+  @@index([createdByUserId])
+  @@index([createdAt])
+  @@map("inventory_transfers")
+}
+
+model InventoryTransferItem {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  transferId String   @map("transfer_id") @db.Uuid
+  variantId  String   @map("variant_id") @db.Uuid
+  quantity   Decimal  @db.Decimal(18, 4)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  transfer InventoryTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  variant  ProductVariant    @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([transferId, variantId])
+  @@index([variantId])
+  @@map("inventory_transfer_items")
+}
+
+// ============================================================================
+// FASE 3 - INVENTARIO: MOVIMIENTOS Y KARDEX
+// Los movimientos confirmados deben ser inmutables.
+// Las correcciones se realizan mediante movimientos compensatorios.
+// ============================================================================
+
+model InventoryMovement {
+  id               String                  @id @default(uuid(7)) @db.Uuid
+  code             String                  @unique @db.VarChar(50)
+  type             InventoryMovementType
+  status           InventoryMovementStatus @default(DRAFT)
+  warehouseId      String                  @map("warehouse_id") @db.Uuid
+  variantId        String                  @map("variant_id") @db.Uuid
+  transferId       String?                 @map("transfer_id") @db.Uuid
+  quantity         Decimal                 @db.Decimal(18, 4)
+  previousBalance  Decimal                 @map("previous_balance") @db.Decimal(18, 4)
+  newBalance       Decimal                 @map("new_balance") @db.Decimal(18, 4)
+  reason           String?                 @db.Text
+  reference        String?                 @db.VarChar(120)
+  notes            String?                 @db.Text
+  createdByUserId  String                  @map("created_by_user_id") @db.Uuid
+  approvedByUserId String?                 @map("approved_by_user_id") @db.Uuid
+  createdAt        DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  confirmedAt      DateTime?               @map("confirmed_at") @db.Timestamptz(6)
+  cancelledAt      DateTime?               @map("cancelled_at") @db.Timestamptz(6)
+
+  warehouse Warehouse          @relation(fields: [warehouseId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  variant   ProductVariant     @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  transfer  InventoryTransfer? @relation(fields: [transferId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  createdBy  User  @relation("InventoryMovementCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  approvedBy User? @relation("InventoryMovementApprovedBy", fields: [approvedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([warehouseId, variantId, createdAt])
+  @@index([variantId, createdAt])
+  @@index([type, createdAt])
+  @@index([status])
+  @@index([transferId])
+  @@index([createdByUserId])
+  @@map("inventory_movements")
+}
+
+// ============================================================================
+// FASE 3 - INVENTARIO: CONTEOS FÍSICOS
+// ============================================================================
+
+model InventoryCount {
+  id               String               @id @default(uuid(7)) @db.Uuid
+  code             String               @unique @db.VarChar(40)
+  warehouseId      String               @map("warehouse_id") @db.Uuid
+  status           InventoryCountStatus @default(DRAFT)
+  notes            String?              @db.Text
+  createdByUserId  String               @map("created_by_user_id") @db.Uuid
+  approvedByUserId String?              @map("approved_by_user_id") @db.Uuid
+  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  completedAt      DateTime?            @map("completed_at") @db.Timestamptz(6)
+  approvedAt       DateTime?            @map("approved_at") @db.Timestamptz(6)
+
+  warehouse  Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  createdBy  User      @relation("InventoryCountCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  approvedBy User?     @relation("InventoryCountApprovedBy", fields: [approvedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  items InventoryCountItem[]
+
+  @@index([warehouseId, status])
+  @@index([createdByUserId])
+  @@index([createdAt])
+  @@map("inventory_counts")
+}
+
+model InventoryCountItem {
+  id              String    @id @default(uuid(7)) @db.Uuid
+  countId         String    @map("count_id") @db.Uuid
+  variantId       String    @map("variant_id") @db.Uuid
+  systemQuantity  Decimal   @map("system_quantity") @db.Decimal(18, 4)
+  countedQuantity Decimal?  @map("counted_quantity") @db.Decimal(18, 4)
+  difference      Decimal?  @db.Decimal(18, 4)
+  notes           String?   @db.Text
+  countedAt       DateTime? @map("counted_at") @db.Timestamptz(6)
+
+  count   InventoryCount @relation(fields: [countId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([countId, variantId])
+  @@index([variantId])
+  @@map("inventory_count_items")
+}
+

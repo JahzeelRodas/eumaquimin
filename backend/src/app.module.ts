@@ -5,22 +5,31 @@ import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+
 import { APP_CONFIG_KEYS } from './config/app.config';
 import { validateEnvironment } from './config/env.validation';
+
 import { LoggerModule } from './common/logger/logger.module';
 import { PrismaModule } from './database/prisma.module';
+
 import { BranchScopeGuard } from './common/guards/branch-scope.guard';
 import { CsrfGuard } from './common/guards/csrf.guard';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { OriginGuard } from './common/guards/origin.guard';
 import { PermissionsGuard } from './common/guards/permissions.guard';
 import { SegregationOfDutiesGuard } from './common/guards/segregation-of-duties.guard';
+
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { BranchesModule } from './modules/branches/branches.module';
+import { EmployeesModule } from './modules/employees/employees.module';
 import { HealthModule } from './modules/health/health.module';
 import { IdempotencyInterceptor } from './modules/idempotency/idempotency.interceptor';
 import { IdempotencyModule } from './modules/idempotency/idempotency.module';
+import { ProductsModule } from './modules/products/products.module';
 import { UsersModule } from './modules/users/users.module';
+import { WarehousesModule } from './modules/warehouses/warehouses.module';
+import { SellersModule } from './modules/sellers/sellers.module';
 
 @Module({
   imports: [
@@ -30,9 +39,11 @@ import { UsersModule } from './modules/users/users.module';
       envFilePath: ['.env.local', '.env'],
       validate: validateEnvironment,
     }),
+
     LoggerModule,
     PrismaModule,
     ScheduleModule.forRoot(),
+
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
@@ -44,6 +55,7 @@ import { UsersModule } from './modules/users/users.module';
         ],
       }),
     }),
+
     JwtModule.registerAsync({
       global: true,
       inject: [ConfigService],
@@ -56,12 +68,19 @@ import { UsersModule } from './modules/users/users.module';
         },
       }),
     }),
+
     AuditModule,
+    BranchesModule,
+    WarehousesModule,
+    ProductsModule,
+    SellersModule,
     UsersModule,
+    EmployeesModule,
     AuthModule,
     IdempotencyModule,
     HealthModule,
   ],
+
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: OriginGuard },

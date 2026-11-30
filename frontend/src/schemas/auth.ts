@@ -71,10 +71,16 @@ export function createPasswordSchema(context: PasswordContext = {}) {
     }, 'No debe contener nombres personales del usuario.');
 }
 
+
 export const loginSchema = z.object({
-  email: z.email('Ingrese un correo electrónico válido.').max(320),
+  identifier: z
+    .string()
+    .trim()
+    .min(1, 'Ingrese su correo electrónico o nombre de usuario.')
+    .max(320, 'El identificador no puede superar los 320 caracteres.'),
   password: z.string().min(1, 'Ingrese su contraseña.').max(128),
 });
+
 
 export type LoginValues = z.infer<typeof loginSchema>;
 

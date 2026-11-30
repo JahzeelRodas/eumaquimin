@@ -1,3 +1,4 @@
+
 export type ThemePreference = 'LIGHT' | 'DARK' | 'SYSTEM';
 
 export interface UserBranch {
@@ -9,6 +10,7 @@ export interface UserBranch {
 export interface AuthenticatedUser {
   id: string;
   email: string;
+  username: string | null;
   firstName: string;
   lastName: string;
   status: string;
@@ -33,7 +35,7 @@ export interface SessionSummary {
 }
 
 export interface LoginInput {
-  email: string;
+  identifier: string;
   password: string;
 }
 

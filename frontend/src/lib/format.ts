@@ -59,3 +59,7 @@ export function humanizeCode(value: string): string {
     .replace(/[._-]+/g, ' ')
     .replace(/\b\w/g, (character) => character.toUpperCase());
 }
+
+export function formatCurrency(value: number): string {
+  return new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP' }).format(value);
+}
