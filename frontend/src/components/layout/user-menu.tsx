@@ -27,7 +27,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { getErrorMessage } from '@/lib/api-client';
-import { userDisplayName, userInitials } from '@/lib/permissions';
+import { isSellerOnly, userDisplayName, userInitials } from '@/lib/permissions';
 
 export function UserMenu(): React.JSX.Element {
   const { user, logout, logoutAll } = useAuth();
@@ -38,6 +38,8 @@ export function UserMenu(): React.JSX.Element {
   if (!user) {
     return <span className="size-9 rounded-full bg-muted" aria-hidden />;
   }
+
+  const sellerOnly = isSellerOnly(user);
 
   async function handleLogout(): Promise<void> {
     setWorking(true);
@@ -94,18 +96,22 @@ export function UserMenu(): React.JSX.Element {
             </span>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
-          <DropdownMenuItem asChild>
-            <Link href="/dashboard/perfil">
-              <UserRound className="size-4" aria-hidden />
-              Mi perfil
-            </Link>
-          </DropdownMenuItem>
-          <DropdownMenuItem asChild>
-            <Link href="/dashboard/perfil/sesiones">
-              <MonitorSmartphone className="size-4" aria-hidden />
-              Sesiones activas
-            </Link>
-          </DropdownMenuItem>
+          {!sellerOnly ? (
+            <>
+              <DropdownMenuItem asChild>
+                <Link href="/dashboard/perfil">
+                  <UserRound className="size-4" aria-hidden />
+                  Mi perfil
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link href="/dashboard/perfil/sesiones">
+                  <MonitorSmartphone className="size-4" aria-hidden />
+                  Sesiones activas
+                </Link>
+              </DropdownMenuItem>
+            </>
+          ) : null}
           <DropdownMenuItem asChild>
             <Link href="/dashboard/seguridad/contrasena">
               <KeyRound className="size-4" aria-hidden />

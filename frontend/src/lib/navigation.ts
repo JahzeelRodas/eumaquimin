@@ -12,7 +12,9 @@ import {
   Truck,
   Settings,
   Box,
+  Boxes,
   Ruler,
+  ShoppingCart,
   Tags,
   type LucideIcon,
 } from 'lucide-react';
@@ -106,11 +108,25 @@ export const NAVIGATION_GROUPS: NavigationGroup[] = [
         permission: 'products.uom.read',
         description: 'Gestión de unidades de medida',
       },
+      {
+        href: '/dashboard/inventory',
+        label: 'Inventario',
+        icon: Boxes,
+        permission: 'inventory.stock.read',
+        description: 'Existencias por almacén y ajustes de stock',
+      },
     ],
   },
   {
     label: 'Ventas',
     items: [
+      {
+        href: '/dashboard/sales',
+        label: 'Ventas',
+        icon: ShoppingCart,
+        permission: 'sales.sale.read',
+        description: 'Registro y confirmación de ventas',
+      },
       {
         href: '/dashboard/sellers',
         label: 'Vendedores',
@@ -204,4 +220,5 @@ export const BREADCRUMB_LABELS: Record<string, string> = {
   brands: 'Marcas',
   'unit-of-measure': 'Unidades de medida',
   inventory: 'Inventario',
+  sales: 'Ventas',
 };

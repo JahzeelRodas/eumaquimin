@@ -11,6 +11,7 @@ import { Topbar } from '@/components/layout/topbar';
 import { ErrorState } from '@/components/shared/error-state';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { isSellerOnly } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
 
 const COLLAPSE_KEY = 'euma-sidebar-collapsed';
@@ -50,6 +51,18 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
     if (!user?.mustChangePassword) return;
     if (pathname !== '/dashboard/seguridad/contrasena') {
       router.replace('/dashboard/seguridad/contrasena?required=1');
+    }
+  }, [user, pathname, router]);
+
+  React.useEffect(() => {
+    if (!isSellerOnly(user) || user?.mustChangePassword) return;
+    const allowed =
+      pathname === '/dashboard/sales' ||
+      pathname.startsWith('/dashboard/sales/') ||
+      pathname === '/dashboard/seguridad/contrasena' ||
+      pathname === '/dashboard/403';
+    if (!allowed) {
+      router.replace('/dashboard/sales');
     }
   }, [user, pathname, router]);
 

@@ -92,3 +92,8 @@ desktop.ini
 *.orig
 # Internal development prompts
 prompt*.txt
+# Archivos auxiliares locales
+Captura.PNG
+EWMUNAV
+backend/diff.err
+backend/prisma/schema.prisma.backup-phase2

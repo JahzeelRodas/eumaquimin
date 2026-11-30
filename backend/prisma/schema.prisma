@@ -138,16 +138,14 @@ enum InventoryCountStatus {
 }
 
 // ============================================================================
-// ENUM - FASE 4
+// ENUM - FASE 4: ÓRDENES DE VENTA
 // ============================================================================
 
-//enum OrderStatus {
-  //DRAFT
-  //CONFIRMED
-  //SHIPPED
-  //DELIVERED
-  //CANCELLED
-//}
+enum OrderStatus {
+  DRAFT
+  CONFIRMED
+  CANCELLED
+}
 
 // ============================================================================
 // FASE 1 - USUARIOS Y SEGURIDAD
@@ -197,6 +195,7 @@ model User {
   receivedInventoryTransfers InventoryTransfer[] @relation("InventoryTransferReceivedBy")
   createdInventoryCounts     InventoryCount[]    @relation("InventoryCountCreatedBy")
   approvedInventoryCounts    InventoryCount[]    @relation("InventoryCountApprovedBy")
+  createdSalesOrders         SalesOrder[]        @relation("SalesOrderCreatedBy")
 
   @@index([status])
   @@index([deletedAt])
@@ -418,6 +417,7 @@ model Warehouse {
   outgoingTransfers  InventoryTransfer[] @relation("TransferSourceWarehouse")
   incomingTransfers  InventoryTransfer[] @relation("TransferDestinationWarehouse")
   inventoryCounts    InventoryCount[]
+  salesOrders        SalesOrder[]
 
   @@index([branchId, isActive])
   @@index([responsibleId])
@@ -572,9 +572,10 @@ model Seller {
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  user     User           @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  employee Employee?      @relation(fields: [employeeId], references: [id], onDelete: SetNull, onUpdate: Cascade)
-  branches SellerBranch[]
+  user        User           @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  employee    Employee?      @relation(fields: [employeeId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  branches    SellerBranch[]
+  salesOrders SalesOrder[]
 
   @@index([isActive])
   @@map("sellers")
@@ -615,8 +616,9 @@ model Customer {
   updatedAt       DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt       DateTime?    @map("deleted_at") @db.Timestamptz(6)
 
-  createdBy User?             @relation(fields: [createdByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
-  contacts  CustomerContact[]
+  createdBy   User?             @relation(fields: [createdByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  contacts    CustomerContact[]
+  salesOrders SalesOrder[]
 
   @@index([status])
   @@index([legalName])
@@ -835,6 +837,7 @@ model ProductVariant {
   inventoryMovements InventoryMovement[]
   transferItems      InventoryTransferItem[]
   countItems         InventoryCountItem[]
+  salesOrderItems    SalesOrderItem[]
 
   @@index([productId])
   @@index([unitOfMeasureId])
@@ -952,6 +955,8 @@ model InventoryMovement {
   warehouseId      String                  @map("warehouse_id") @db.Uuid
   variantId        String                  @map("variant_id") @db.Uuid
   transferId       String?                 @map("transfer_id") @db.Uuid
+  salesOrderId     String?                 @map("sales_order_id") @db.Uuid
+  salesOrderItemId String?                 @unique @map("sales_order_item_id") @db.Uuid
   quantity         Decimal                 @db.Decimal(18, 4)
   previousBalance  Decimal                 @map("previous_balance") @db.Decimal(18, 4)
   newBalance       Decimal                 @map("new_balance") @db.Decimal(18, 4)
@@ -964,9 +969,11 @@ model InventoryMovement {
   confirmedAt      DateTime?               @map("confirmed_at") @db.Timestamptz(6)
   cancelledAt      DateTime?               @map("cancelled_at") @db.Timestamptz(6)
 
-  warehouse Warehouse          @relation(fields: [warehouseId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  variant   ProductVariant     @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  transfer  InventoryTransfer? @relation(fields: [transferId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  warehouse      Warehouse          @relation(fields: [warehouseId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  variant        ProductVariant     @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  transfer       InventoryTransfer? @relation(fields: [transferId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  salesOrder     SalesOrder?        @relation(fields: [salesOrderId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  salesOrderItem SalesOrderItem?    @relation(fields: [salesOrderItemId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   createdBy  User  @relation("InventoryMovementCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   approvedBy User? @relation("InventoryMovementApprovedBy", fields: [approvedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
@@ -976,6 +983,7 @@ model InventoryMovement {
   @@index([type, createdAt])
   @@index([status])
   @@index([transferId])
+  @@index([salesOrderId])
   @@index([createdByUserId])
   @@map("inventory_movements")
 }
@@ -1027,3 +1035,63 @@ model InventoryCountItem {
   @@map("inventory_count_items")
 }
 
+// ============================================================================
+// FASE 4 - ÓRDENES DE VENTA
+// La creación de una orden en DRAFT no modifica existencias.
+// El descuento se registra al confirmar la orden mediante movimientos EXIT.
+// ============================================================================
+
+model SalesOrder {
+  id                 String      @id @default(uuid(7)) @db.Uuid
+  code               String      @unique @db.VarChar(30)
+  customerId         String?     @map("customer_id") @db.Uuid
+  sellerId           String      @map("seller_id") @db.Uuid
+  warehouseId        String      @map("warehouse_id") @db.Uuid
+  createdByUserId    String      @map("created_by_user_id") @db.Uuid
+  status             OrderStatus @default(DRAFT)
+  orderDate          DateTime    @default(now()) @map("order_date") @db.Timestamptz(6)
+  confirmedAt        DateTime?   @map("confirmed_at") @db.Timestamptz(6)
+  cancelledAt        DateTime?   @map("cancelled_at") @db.Timestamptz(6)
+  subtotal           Decimal     @db.Decimal(18, 2)
+  tax                Decimal     @default(0) @db.Decimal(18, 2)
+  total              Decimal     @db.Decimal(18, 2)
+  notes              String?     @db.Text
+  cancellationReason String?     @map("cancellation_reason") @db.Text
+  createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  customer  Customer? @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  seller    Seller    @relation(fields: [sellerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  createdBy User      @relation("SalesOrderCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  items     SalesOrderItem[]
+  movements InventoryMovement[]
+
+  @@index([customerId])
+  @@index([sellerId, orderDate])
+  @@index([warehouseId, orderDate])
+  @@index([createdByUserId])
+  @@index([status, orderDate])
+  @@index([confirmedAt])
+  @@map("sales_orders")
+}
+
+model SalesOrderItem {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  salesOrderId String   @map("sales_order_id") @db.Uuid
+  variantId    String   @map("variant_id") @db.Uuid
+  quantity     Decimal  @db.Decimal(18, 4)
+  unitPrice Decimal @map("unit_price") @db.Decimal(18,2)
+  discountPct  Decimal  @default(0) @map("discount_pct") @db.Decimal(5, 2)
+  total        Decimal  @db.Decimal(18, 2)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  salesOrder SalesOrder         @relation(fields: [salesOrderId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  variant    ProductVariant     @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  movement   InventoryMovement?
+
+  @@index([salesOrderId])
+  @@index([variantId])
+  @@map("sales_order_items")
+}

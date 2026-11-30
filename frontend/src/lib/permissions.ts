@@ -32,6 +32,28 @@ export function canViewFinancial(user: AuthenticatedUser | null | undefined): bo
   return user.isSuperAdmin || user.hasFinancialAccess;
 }
 
+const SELLER_ROLE = 'VENDEDOR';
+const MANAGEMENT_ROLES = [
+  'SUPER_ADMIN',
+  'ADMIN',
+  'GERENTE',
+  'RESP_SUCURSAL',
+  'RESP_ALMACEN',
+] as const;
+
+/**
+ * Un usuario que solo tiene el rol VENDEDOR no debe ver el resto del ERP:
+ * su única tarea es registrar ventas. Si comparte rol con un perfil de
+ * gestión, se trata como usuario administrativo.
+ */
+export function isSellerOnly(user: AuthenticatedUser | null | undefined): boolean {
+  if (!user || user.isSuperAdmin) return false;
+  if (!user.roles.includes(SELLER_ROLE)) return false;
+  return !user.roles.some((role) =>
+    MANAGEMENT_ROLES.includes(role as (typeof MANAGEMENT_ROLES)[number]),
+  );
+}
+
 export function userDisplayName(
   user: Pick<AuthenticatedUser, 'firstName' | 'lastName'> | null | undefined,
 ): string {

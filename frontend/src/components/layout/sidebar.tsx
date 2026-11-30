@@ -8,6 +8,7 @@ import { useAuth } from '@/components/providers/auth-provider';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { usePermissions } from '@/hooks/use-permissions';
 import { NAVIGATION_GROUPS } from '@/lib/navigation';
+import { isSellerOnly } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
 
 export interface SidebarProps {
@@ -41,10 +42,20 @@ export function Sidebar({ collapsed = false, onNavigate, mobile = false }: Sideb
   const { user } = useAuth();
   const { can } = usePermissions();
 
-  const groups = NAVIGATION_GROUPS.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => !item.permission || can(item.permission)),
-  })).filter((group) => group.items.length > 0);
+  const sellerOnly = isSellerOnly(user);
+  const sourceGroups = sellerOnly
+    ? NAVIGATION_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => item.href === '/dashboard/sales'),
+      }))
+    : NAVIGATION_GROUPS;
+
+  const groups = sourceGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => !item.permission || can(item.permission)),
+    }))
+    .filter((group) => group.items.length > 0);
 
   return (
     <aside

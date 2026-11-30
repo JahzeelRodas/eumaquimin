@@ -1,4 +1,3 @@
-
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
@@ -22,14 +21,22 @@ import { SegregationOfDutiesGuard } from './common/guards/segregation-of-duties.
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BranchesModule } from './modules/branches/branches.module';
+import { CapitalModule } from './modules/capital/capital.module';
+import { ConfigurationModule } from './modules/configuration/configuration.module';
+import { CustomersModule } from './modules/customers/customers.module';
 import { EmployeesModule } from './modules/employees/employees.module';
 import { HealthModule } from './modules/health/health.module';
 import { IdempotencyInterceptor } from './modules/idempotency/idempotency.interceptor';
 import { IdempotencyModule } from './modules/idempotency/idempotency.module';
+import { InventoryModule } from './modules/inventory/inventory.module';
+import { PartnersModule } from './modules/partners/partners.module';
 import { ProductsModule } from './modules/products/products.module';
+import { RolesModule } from './modules/roles/roles.module';
+import { SalesOrdersModule } from './modules/sales-orders/sales-orders.module';
+import { SellersModule } from './modules/sellers/sellers.module';
+import { SuppliersModule } from './modules/suppliers/suppliers.module';
 import { UsersModule } from './modules/users/users.module';
 import { WarehousesModule } from './modules/warehouses/warehouses.module';
-import { SellersModule } from './modules/sellers/sellers.module';
 
 @Module({
   imports: [
@@ -39,23 +46,18 @@ import { SellersModule } from './modules/sellers/sellers.module';
       envFilePath: ['.env.local', '.env'],
       validate: validateEnvironment,
     }),
-
     LoggerModule,
     PrismaModule,
     ScheduleModule.forRoot(),
-
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        throttlers: [
-          {
-            ttl: config.get<number>(APP_CONFIG_KEYS.rateLimitTtlMs) ?? 60_000,
-            limit: config.get<number>(APP_CONFIG_KEYS.rateLimitLimit) ?? 300,
-          },
-        ],
+        throttlers: [{
+          ttl: config.get<number>(APP_CONFIG_KEYS.rateLimitTtlMs) ?? 60_000,
+          limit: config.get<number>(APP_CONFIG_KEYS.rateLimitLimit) ?? 300,
+        }],
       }),
     }),
-
     JwtModule.registerAsync({
       global: true,
       inject: [ConfigService],
@@ -68,19 +70,25 @@ import { SellersModule } from './modules/sellers/sellers.module';
         },
       }),
     }),
-
     AuditModule,
     BranchesModule,
     WarehousesModule,
     ProductsModule,
+    InventoryModule,
     SellersModule,
+    SalesOrdersModule,
+    CustomersModule,
+    SuppliersModule,
+    PartnersModule,
+    CapitalModule,
+    ConfigurationModule,
+    RolesModule,
     UsersModule,
     EmployeesModule,
     AuthModule,
     IdempotencyModule,
     HealthModule,
   ],
-
   providers: [
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: OriginGuard },
