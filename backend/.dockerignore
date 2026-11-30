@@ -1,0 +1,26 @@
+# Dependencias locales
+node_modules
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Variables de entorno y secretos
+.env
+.env.*
+!.env.example
+
+# Archivos generados
+dist
+coverage
+*.tsbuildinfo
+
+# Git y herramientas
+.git
+.gitignore
+.vscode
+.idea
+
+# Archivos temporales
+*.log
+.DS_Store
+Thumbs.db
