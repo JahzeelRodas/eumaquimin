@@ -1858,9 +1858,9 @@ export default function ProductsPage() {
         }
 
         for (let index = 0; index < batchSizes.length; index += 1) {
-          const batchSize = batchSizes[index];
+          const currentSize: string = batchSizes[index] ?? '';
           const attributes: Record<string, string> = {
-            size: batchSize,
+            size: currentSize,
             sizeSystem: variantForm.sizeSystem,
           };
 
@@ -1875,14 +1875,14 @@ export default function ProductsPage() {
             selectedProduct.code,
             selectedProduct.name,
             variantForm.color,
-            batchSize,
+            currentSize,
             variantForm.presentation,
           );
           const sku = ensureUniqueSku(rawSku);
           const name = buildAutoVariantName(
             selectedProduct.name,
             variantForm.color,
-            batchSize,
+            currentSize,
             variantForm.presentation,
           );
 

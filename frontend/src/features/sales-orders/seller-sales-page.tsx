@@ -177,6 +177,11 @@ function resolveStockQuantity(row: RawStockRow): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function clampDiscount(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(Math.max(value, 0), 100);
+}
+
 function SalesBarcodeScannerModal({
   onDetected,
   onClose,
@@ -485,8 +490,6 @@ export function SellerSalesPage({
   const canCreate = can('sales.sale.create');
   const canReadCustomers = can('customers.customer.read');
 
-  const cartSectionRef = useRef<HTMLDivElement>(null);
-
   const [context, setContext] = useState<SalesOrderContext | null>(null);
   const [contextError, setContextError] = useState<unknown>(null);
   const [isLoadingContext, setIsLoadingContext] = useState(true);
@@ -559,9 +562,7 @@ export function SellerSalesPage({
     if (!adminMode) return;
     let cancelled = false;
 
-    apiFetch<{ data: SalesOrderSeller[] }>(
-      '/sellers?pageSize=100&isActive=true',
-    )
+    apiFetch<{ data: SalesOrderSeller[] }>('/sellers?pageSize=100&isActive=true')
       .then((result) => {
         if (!cancelled) setSellers(result.data);
       })
@@ -658,8 +659,7 @@ export function SellerSalesPage({
           }
           const variantId = resolveStockVariantId(row);
           if (!variantId) continue;
-          const qty = resolveStockQuantity(row);
-          map[variantId] = qty;
+          map[variantId] = resolveStockQuantity(row);
         }
 
         if (!signal?.cancelled) {
@@ -679,6 +679,7 @@ export function SellerSalesPage({
   );
 
   useEffect(() => {
+    setOtherLocationsByVariant({});
     const signal = { cancelled: false };
     void loadWarehouseStock(warehouseId, signal);
     return () => {
@@ -711,18 +712,23 @@ export function SellerSalesPage({
 
     void (async () => {
       const entries = await Promise.all(
-        zeroStockVariantIds.map(async (variantId) => {
-          try {
-            const res = await apiFetch<VariantAvailabilityResponse>(
-              `/sales-orders/variants/${variantId}/availability${buildQuery({
-                excludeWarehouseId: warehouseId,
-              })}`,
-            );
-            return [variantId, res.hasStockElsewhere ? res.locations : []] as const;
-          } catch {
-            return [variantId, []] as const;
-          }
-        }),
+        zeroStockVariantIds.map(
+          async (variantId): Promise<[string, AvailabilityLocation[]]> => {
+            try {
+              const res = await apiFetch<VariantAvailabilityResponse>(
+                `/sales-orders/variants/${variantId}/availability${buildQuery({
+                  excludeWarehouseId: warehouseId,
+                })}`,
+              );
+              return [
+                variantId,
+                res.hasStockElsewhere ? [...res.locations] : [],
+              ];
+            } catch {
+              return [variantId, []];
+            }
+          },
+        ),
       );
 
       if (cancelled) return;
@@ -764,10 +770,13 @@ export function SellerSalesPage({
     const subtotal = cart.reduce((sum, item) => {
       const quantity = Number(item.quantity) || 0;
       const price = Number(item.unitPrice) || 0;
-      const discount = Number(item.discountPct) || 0;
+      const discount = clampDiscount(Number(item.discountPct));
       return sum + quantity * price * (1 - discount / 100);
     }, 0);
-    const totalUnits = cart.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+    const totalUnits = cart.reduce(
+      (sum, item) => sum + (Number(item.quantity) || 0),
+      0,
+    );
     return { subtotal, total: subtotal, totalUnits };
   }, [cart]);
 
@@ -783,7 +792,9 @@ export function SellerSalesPage({
       }
       const available = stockByVariant[variant.id] ?? 0;
       if (available <= 0) {
-        toast.error('No hay stock disponible de esta variante en el almacén seleccionado.');
+        toast.error(
+          'No hay stock disponible de esta variante en el almacén seleccionado.',
+        );
         return false;
       }
 
@@ -899,10 +910,11 @@ export function SellerSalesPage({
   }
 
   function updateQuantity(variantId: string, quantity: number): void {
+    if (!Number.isFinite(quantity)) return;
     setCart((current) =>
       current.map((item) => {
         if (item.variantId !== variantId) return item;
-        if (quantity <= 0) return item;
+        if (quantity < 1) return item;
         if (quantity > item.available) {
           toast.error(`Solo hay ${item.available} unidades disponibles.`);
           return item;
@@ -914,13 +926,17 @@ export function SellerSalesPage({
 
   function updatePrice(variantId: string, unitPrice: string): void {
     setCart((current) =>
-      current.map((item) => (item.variantId === variantId ? { ...item, unitPrice } : item)),
+      current.map((item) =>
+        item.variantId === variantId ? { ...item, unitPrice } : item,
+      ),
     );
   }
 
   function updateDiscount(variantId: string, discountPct: string): void {
     setCart((current) =>
-      current.map((item) => (item.variantId === variantId ? { ...item, discountPct } : item)),
+      current.map((item) =>
+        item.variantId === variantId ? { ...item, discountPct } : item,
+      ),
     );
   }
 
@@ -942,18 +958,28 @@ export function SellerSalesPage({
       return;
     }
     const invalid = cart.find(
-      (item) => !Number.isFinite(Number(item.unitPrice)) || Number(item.unitPrice) < 0,
+      (item) =>
+        !Number.isFinite(Number(item.unitPrice)) || Number(item.unitPrice) < 0,
     );
     if (invalid) {
       toast.error('El precio unitario debe ser un número mayor o igual a cero.');
       return;
     }
 
+    const invalidDiscount = cart.find((item) => {
+      if (item.discountPct.trim() === '') return false;
+      const pct = Number(item.discountPct);
+      return !Number.isFinite(pct) || pct < 0 || pct > 100;
+    });
+    if (invalidDiscount) {
+      toast.error('El descuento debe estar entre 0% y 100%.');
+      return;
+    }
+
     const belowMinimum = cart.find((item) => {
       if (!item.minSalePrice) return false;
       const effective =
-        Number(item.unitPrice) *
-        (1 - (Number(item.discountPct) || 0) / 100);
+        Number(item.unitPrice) * (1 - clampDiscount(Number(item.discountPct)) / 100);
       return effective < Number(item.minSalePrice);
     });
 
@@ -979,7 +1005,7 @@ export function SellerSalesPage({
             variantId: item.variantId,
             quantity: Number(item.quantity),
             unitPrice: Number(item.unitPrice),
-            discountPct: Number(item.discountPct) || 0,
+            discountPct: clampDiscount(Number(item.discountPct)),
           })),
         },
       });
@@ -991,12 +1017,12 @@ export function SellerSalesPage({
       setCart([]);
       setNotes('');
       setCustomerId('');
+      setSalesPage(1);
       await Promise.all([
         loadContext(),
         loadWarehouseStock(warehouseId),
         loadSales(1),
       ]);
-      setSalesPage(1);
     } catch (submitError) {
       toast.error('No se pudo registrar la venta', {
         description: getErrorMessage(submitError),
@@ -1050,14 +1076,15 @@ export function SellerSalesPage({
             <Button
               type="button"
               variant="outline"
-              onClick={() =>
+              onClick={() => {
+                setSalesPage(1);
                 void Promise.all([
                   loadContext(),
                   loadProducts(),
                   loadWarehouseStock(warehouseId),
-                  loadSales(salesPage),
-                ])
-              }
+                  loadSales(1),
+                ]);
+              }}
             >
               <RefreshCw aria-hidden />
               Actualizar
@@ -1251,7 +1278,8 @@ export function SellerSalesPage({
                       product.variants.map((variant) => {
                         const available = stockByVariant[variant.id] ?? 0;
                         const priceNum = Number(variant.salePrice ?? 0);
-                        const otherLocations = otherLocationsByVariant[variant.id] ?? [];
+                        const otherLocations =
+                          otherLocationsByVariant[variant.id] ?? [];
                         const hasStockElsewhere =
                           available <= 0 && otherLocations.length > 0;
 
@@ -1335,10 +1363,7 @@ export function SellerSalesPage({
           )}
         </div>
 
-        <div
-          ref={cartSectionRef}
-          className="space-y-4 xl:sticky xl:top-4 xl:self-start"
-        >
+        <div className="space-y-4 xl:sticky xl:top-4 xl:self-start">
           <Card className="border-border/80 shadow-xs">
             <CardHeader className="pb-3">
               <CardTitle className="flex items-center justify-between gap-2 text-base">
@@ -1538,7 +1563,7 @@ export function SellerSalesPage({
                             {formatCurrency(
                               item.quantity *
                                 (Number(item.unitPrice) || 0) *
-                                (1 - (Number(item.discountPct) || 0) / 100),
+                                (1 - clampDiscount(Number(item.discountPct)) / 100),
                             )}
                           </p>
                         </div>
@@ -1603,26 +1628,14 @@ export function SellerSalesPage({
               </p>
               <p className="text-base font-bold">{formatCurrency(totals.total)}</p>
             </div>
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  cartSectionRef.current?.scrollIntoView({ behavior: 'smooth' })
-                }
-              >
-                Ver carrito
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => void submitSale()}
-                disabled={isSubmitting || !warehouseId || (adminMode && !sellerId)}
-              >
-                {isSubmitting ? 'Registrando…' : 'Registrar'}
-              </Button>
-            </div>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void submitSale()}
+              disabled={isSubmitting || !warehouseId || (adminMode && !sellerId)}
+            >
+              {isSubmitting ? 'Registrando…' : 'Registrar venta'}
+            </Button>
           </div>
         </div>
       )}

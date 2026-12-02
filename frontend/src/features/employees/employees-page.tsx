@@ -165,14 +165,14 @@ function getNextEmployeeCode(
     const code = (emp.code ?? '').trim();
     const match = code.match(pattern);
 
-    if (match) {
+    if (match?.[1]) {
       const parsed = Number.parseInt(match[1], 10);
       if (Number.isFinite(parsed) && parsed > maxNumber) {
         maxNumber = parsed;
       }
     } else {
       const trailingMatch = code.match(/(\d+)$/);
-      if (trailingMatch) {
+      if (trailingMatch?.[1]) {
         const parsed = Number.parseInt(trailingMatch[1], 10);
         if (Number.isFinite(parsed) && parsed > maxNumber) {
           maxNumber = parsed;
