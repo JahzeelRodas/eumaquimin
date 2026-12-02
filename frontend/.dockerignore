@@ -1,0 +1,15 @@
+node_modules
+.next
+.git
+.github
+coverage
+.nyc_output
+*.log
+
+.env
+.env.*
+!.env.example
+
+.DS_Store
+*.pem
+*.key
