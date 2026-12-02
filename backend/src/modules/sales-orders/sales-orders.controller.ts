@@ -57,6 +57,34 @@ export class SalesOrdersController {
     return this.salesOrdersService.getContext(req.user);
   }
 
+  @Get('stock')
+  @RequirePermissions('sales.sale.read')
+  @ApiOperation({
+    summary: 'Consulta stock disponible por almacén para la pantalla de ventas.',
+  })
+  getWarehouseStock(
+    @Query('warehouseId') warehouseId?: string,
+  ) {
+    return this.salesOrdersService.getWarehouseStock(warehouseId);
+  }
+
+  @Get('variants/:variantId/availability')
+  @RequirePermissions('sales.sale.read')
+  @ApiOperation({
+    summary: 'Consulta en qué sucursales/almacenes hay stock disponible para una variante.',
+  })
+  getVariantAvailability(
+    @Req() req: AuthenticatedRequest,
+    @Param('variantId', new ParseUUIDPipe()) variantId: string,
+    @Query('excludeWarehouseId') excludeWarehouseId?: string,
+  ) {
+    return this.salesOrdersService.getVariantAvailability(
+      req.user,
+      variantId,
+      excludeWarehouseId,
+    );
+  }
+
   // Las rutas seller deben declararse antes de :id para evitar colisiones.
   @Get('seller/:sellerId/stats')
   @RequirePermissions('sales.sale.read')

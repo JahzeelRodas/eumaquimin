@@ -7,6 +7,7 @@ import {
   IsUUID,
   MaxLength,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 
@@ -35,9 +36,22 @@ export class AdjustStockDto {
   @IsUUID()
   warehouseId!: string;
 
-  @ApiProperty({ format: 'uuid', description: 'Variante del producto.' })
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Variante del producto (requerida si no se envía productId).',
+  })
+  @ValidateIf((o: AdjustStockDto) => !o.productId || Boolean(o.variantId))
   @IsUUID()
-  variantId!: string;
+  variantId?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'Producto sin variante (se crea/usa su variante por defecto si no se envía variantId).',
+  })
+  @ValidateIf((o: AdjustStockDto) => !o.variantId || Boolean(o.productId))
+  @IsUUID()
+  productId?: string;
 
   @ApiProperty({
     example: 10,

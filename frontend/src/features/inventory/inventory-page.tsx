@@ -1,7 +1,7 @@
 'use client';
 
-import { Boxes, Plus, RefreshCw, Search } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Boxes, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
 import { EmptyState } from '@/components/shared/empty-state';
@@ -43,28 +43,11 @@ interface WarehousePage {
   meta: { page: number; pageSize: number; total: number; totalPages: number };
 }
 
-interface ProductVariant {
-  id: string;
-  sku: string;
-  name: string;
-  isActive: boolean;
-}
-
-interface Product {
-  id: string;
-  code: string;
-  name: string;
-  variants: ProductVariant[];
-}
-
-interface ProductPage {
-  data: Product[];
-  meta: { page: number; pageSize: number; total: number; totalPages: number };
-}
-
 interface AdjustmentForm {
   warehouseId: string;
+  warehouseLabel: string;
   variantId: string;
+  itemLabel: string;
   direction: 'IN' | 'OUT';
   quantity: string;
   reason: string;
@@ -73,7 +56,9 @@ interface AdjustmentForm {
 
 const EMPTY_FORM: AdjustmentForm = {
   warehouseId: '',
+  warehouseLabel: '',
   variantId: '',
+  itemLabel: '',
   direction: 'IN',
   quantity: '1',
   reason: '',
@@ -85,7 +70,6 @@ export function InventoryPage(): React.JSX.Element {
   const canRead = can('inventory.stock.read');
   const canAdjust = can('inventory.adjustment.create');
   const canReadWarehouses = can('warehouses.warehouse.read');
-  const canReadProducts = can('products.product.read');
 
   const [rows, setRows] = useState<PaginatedInventoryStock['data']>([]);
   const [meta, setMeta] = useState({ page: 1, pageSize: PAGE_SIZE, total: 0, totalPages: 0 });
@@ -97,7 +81,6 @@ export function InventoryPage(): React.JSX.Element {
   const [error, setError] = useState<unknown>(null);
 
   const [warehouses, setWarehouses] = useState<InventoryWarehouse[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [form, setForm] = useState<AdjustmentForm>(EMPTY_FORM);
   const [isSaving, setIsSaving] = useState(false);
@@ -156,33 +139,6 @@ export function InventoryPage(): React.JSX.Element {
     };
   }, [canReadWarehouses]);
 
-  useEffect(() => {
-    if (!canAdjust || !canReadProducts) return;
-    let cancelled = false;
-    apiFetch<ProductPage>('/products?pageSize=100&isActive=true')
-      .then((result) => {
-        if (!cancelled) setProducts(result.data);
-      })
-      .catch(() => {
-        if (!cancelled) setProducts([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [canAdjust, canReadProducts]);
-
-  const variants = useMemo(
-    () =>
-      products.flatMap((product) =>
-        product.variants.map((variant) => ({
-          id: variant.id,
-          label: `${product.name} · ${variant.name} (${variant.sku})`,
-          isActive: variant.isActive,
-        })),
-      ),
-    [products],
-  );
-
   if (!canRead) {
     return (
       <div className="space-y-6">
@@ -196,11 +152,13 @@ export function InventoryPage(): React.JSX.Element {
     );
   }
 
-  function openAdjustment(): void {
+  function openRowAdjustment(row: PaginatedInventoryStock['data'][number]): void {
     setForm({
       ...EMPTY_FORM,
-      warehouseId: warehouseId || warehouses[0]?.id || '',
-      variantId: '',
+      warehouseId: row.warehouse.id,
+      warehouseLabel: `${row.warehouse.code} · ${row.warehouse.name}`,
+      variantId: row.variant.id,
+      itemLabel: `${row.variant.product.name} · ${row.variant.name} (${row.variant.sku})`,
     });
     setIsDialogOpen(true);
   }
@@ -208,7 +166,7 @@ export function InventoryPage(): React.JSX.Element {
   async function submitAdjustment(): Promise<void> {
     const quantity = Number(form.quantity);
     if (!form.warehouseId || !form.variantId) {
-      toast.error('Seleccione el almacén y la variante.');
+      toast.error('Seleccione un registro válido de almacén y variante.');
       return;
     }
     if (!Number.isFinite(quantity) || quantity <= 0) {
@@ -252,23 +210,15 @@ export function InventoryPage(): React.JSX.Element {
         description="Consulte existencias y registre entradas o salidas manuales con auditoría."
         icon={Boxes}
         actions={
-          <>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void loadStock(page)}
-              disabled={isLoading}
-            >
-              <RefreshCw className={isLoading ? 'animate-spin' : undefined} aria-hidden />
-              Actualizar
-            </Button>
-            {canAdjust ? (
-              <Button type="button" onClick={openAdjustment}>
-                <Plus aria-hidden />
-                Ajustar stock
-              </Button>
-            ) : null}
-          </>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void loadStock(page)}
+            disabled={isLoading}
+          >
+            <RefreshCw className={isLoading ? 'animate-spin' : undefined} aria-hidden />
+            Actualizar
+          </Button>
         }
       />
 
@@ -323,11 +273,7 @@ export function InventoryPage(): React.JSX.Element {
         <EmptyState
           icon={Boxes}
           title="No hay existencias registradas"
-          description={
-            canAdjust
-              ? 'Registre la primera entrada con el botón Ajustar stock.'
-              : 'Aún no hay stock cargado en los almacenes.'
-          }
+          description="Al registrar productos, se cargarán automáticamente en el inventario."
         />
       ) : (
         <div className="space-y-4">
@@ -342,6 +288,7 @@ export function InventoryPage(): React.JSX.Element {
                   <TableHead className="text-right">Disponible</TableHead>
                   <TableHead className="text-right">Mínimo</TableHead>
                   <TableHead>Actualizado</TableHead>
+                  {canAdjust ? <TableHead className="text-right">Acciones</TableHead> : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -364,6 +311,19 @@ export function InventoryPage(): React.JSX.Element {
                     <TableCell className="text-right font-medium">{row.available}</TableCell>
                     <TableCell className="text-right">{row.minStockLevel ?? '—'}</TableCell>
                     <TableCell>{formatDateTime(row.updatedAt)}</TableCell>
+                    {canAdjust ? (
+                      <TableCell className="text-right">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openRowAdjustment(row)}
+                        >
+                          <SlidersHorizontal className="size-3.5" aria-hidden />
+                          Ajustar stock
+                        </Button>
+                      </TableCell>
+                    ) : null}
                   </TableRow>
                 ))}
               </TableBody>
@@ -408,46 +368,16 @@ export function InventoryPage(): React.JSX.Element {
           <DialogHeader>
             <DialogTitle>Ajustar stock</DialogTitle>
             <DialogDescription>
-              Registre una entrada o salida manual. El movimiento queda auditado y no se puede
-              editar.
+              Registre una entrada o salida manual para este registro. El movimiento queda auditado y
+              no se puede editar.
             </DialogDescription>
           </DialogHeader>
 
           <div className="grid gap-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="adjust-warehouse">Almacén</Label>
-              <select
-                id="adjust-warehouse"
-                value={form.warehouseId}
-                onChange={(event) => setForm({ ...form, warehouseId: event.target.value })}
-                className="h-10 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <option value="">Seleccionar almacén</option>
-                {warehouses.map((warehouse) => (
-                  <option key={warehouse.id} value={warehouse.id}>
-                    {warehouse.code} · {warehouse.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="adjust-variant">Producto / variante</Label>
-              <select
-                id="adjust-variant"
-                value={form.variantId}
-                onChange={(event) => setForm({ ...form, variantId: event.target.value })}
-                className="h-10 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <option value="">Seleccionar variante</option>
-                {variants
-                  .filter((variant) => variant.isActive)
-                  .map((variant) => (
-                    <option key={variant.id} value={variant.id}>
-                      {variant.label}
-                    </option>
-                  ))}
-              </select>
+            <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
+              <p className="text-xs text-muted-foreground">Registro seleccionado</p>
+              <p className="font-medium text-foreground">{form.itemLabel}</p>
+              <p className="text-xs text-muted-foreground">Almacén: {form.warehouseLabel}</p>
             </div>
 
             <div className="grid grid-cols-2 gap-3">

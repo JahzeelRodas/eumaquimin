@@ -80,26 +80,73 @@ export class BranchesService {
     return this.toView(row);
   }
 
+  private async generateNextBranchCode(
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    const prefix = 'SUC-';
+
+    const existingBranches = await tx.branch.findMany({
+      where: {
+        code: {
+          startsWith: prefix,
+          mode: 'insensitive',
+        },
+      },
+      select: {
+        code: true,
+      },
+    });
+
+    let maxNumber = 0;
+    for (const item of existingBranches) {
+      const match = /^SUC-(\d+)$/i.exec(item.code.trim());
+      if (match) {
+        const parsed = Number(match[1]);
+        if (Number.isSafeInteger(parsed) && parsed > maxNumber) {
+          maxNumber = parsed;
+        }
+      }
+    }
+
+    const nextNumber = maxNumber + 1;
+    return `${prefix}${String(nextNumber).padStart(3, '0')}`;
+  }
+
   async create(
     user: AuthenticatedUser,
     dto: CreateBranchDto,
     meta: RequestMeta,
   ): Promise<BranchView> {
-    const code = dto.code.toUpperCase();
-    const existing = await this.prisma.branch.findUnique({ where: { code } });
-    if (existing) {
-      throw new ConflictError('BRANCH_CODE_EXISTS', 'El código de sucursal ya está en uso.');
-    }
+    const branch = await this.prisma.$transaction(async (tx) => {
+      const requestedCode = dto.code?.trim().toUpperCase();
+      let code = requestedCode || (await this.generateNextBranchCode(tx));
 
-    const branch = await this.prisma.branch.create({
-      data: {
-        code,
-        name: dto.name,
-        address: dto.address || null,
-        phone: dto.phone || null,
-        isActive: dto.isActive ?? true,
-      },
-      include: { _count: { select: { warehouses: true } } },
+      if (requestedCode) {
+        const existing = await tx.branch.findUnique({ where: { code } });
+        if (existing) {
+          throw new ConflictError(
+            'BRANCH_CODE_EXISTS',
+            'El código de sucursal ya está en uso.',
+          );
+        }
+      } else {
+        while (await tx.branch.findUnique({ where: { code }, select: { id: true } })) {
+          const match = /^SUC-(\d+)$/i.exec(code);
+          const currentNum = match ? Number(match[1]) : 0;
+          code = `SUC-${String(currentNum + 1).padStart(3, '0')}`;
+        }
+      }
+
+      return tx.branch.create({
+        data: {
+          code,
+          name: dto.name,
+          address: dto.address || null,
+          phone: dto.phone || null,
+          isActive: dto.isActive ?? true,
+        },
+        include: { _count: { select: { warehouses: true } } },
+      });
     });
 
     await this.audit.record({

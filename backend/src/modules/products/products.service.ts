@@ -9,7 +9,12 @@ import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { PrismaService } from '../../database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { Injectable } from '@nestjs/common';
-import { Prisma, ProductStatus } from '@prisma/client';
+import {
+  InventoryMovementStatus,
+  InventoryMovementType,
+  Prisma,
+  ProductStatus,
+} from '@prisma/client';
 
 import {
   CatalogQueryDto,
@@ -39,8 +44,6 @@ export class ProductsService {
 
   async findCategories(query: CatalogQueryDto) {
     const where: Prisma.CategoryWhereInput = {
-      // Las categorías dadas de baja permanecen en la tabla para trazabilidad.
-      // Solo se excluyen aquellas que tengan deletedAt.
       deletedAt: null,
 
       ...(query.isActive === undefined
@@ -248,15 +251,6 @@ export class ProductsService {
       );
     }
 
-    /*
-     * Una categoría solo puede pasar a inactiva si no tiene
-     * subcategorías ni productos activos asociados.
-     *
-     * La desactivación NO modifica deletedAt.
-     * Esto permite que continúe apareciendo en:
-     *   - Inactivas
-     *   - Mostrar todas
-     */
     if (dto.isActive === false) {
       const [children, products] =
         await this.prisma.$transaction([
@@ -340,19 +334,6 @@ export class ProductsService {
   ) {
     const before = await this.findCategoryById(id);
 
-    /*
-     * "Dar de baja" una categoría NO debe establecer deletedAt.
-     *
-     * deletedAt se reserva para eliminación lógica real.
-     *
-     * Al conservar deletedAt = null y cambiar solamente isActive
-     * a false, la categoría continuará disponible en:
-     *
-     *   - filtro "Inactivas"
-     *   - filtro "Mostrar todas"
-     *
-     * Además, se conserva el registro para trazabilidad y auditoría.
-     */
     const [children, products] =
       await this.prisma.$transaction([
         this.prisma.category.count({
@@ -381,19 +362,6 @@ export class ProductsService {
       );
     }
 
-    /*
-     * IMPORTANTE:
-     * Antes:
-     *   deletedAt: new Date()
-     *
-     * Eso hacía que findCategories() la excluyera
-     * permanentemente de los filtros.
-     *
-     * Ahora:
-     *   isActive: false
-     *
-     * La categoría queda inactiva pero visible.
-     */
     const row = await this.prisma.category.update({
       where: {
         id,
@@ -980,6 +948,93 @@ export class ProductsService {
   // PRODUCTOS
   // ===========================================================================
 
+  private async generateNextProductCode(
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    const prefix = 'PROD-';
+
+    const lastProduct = await tx.product.findFirst({
+      where: {
+        code: {
+          startsWith: prefix,
+          mode: 'insensitive',
+        },
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+      select: {
+        code: true,
+      },
+    });
+
+    const match = lastProduct?.code
+      ? /^PROD-(\d+)$/i.exec(lastProduct.code.trim())
+      : null;
+
+    const lastNumber = match ? Number(match[1]) : 0;
+    const nextNumber =
+      Number.isSafeInteger(lastNumber) && lastNumber >= 0
+        ? lastNumber + 1
+        : 1;
+
+    return `${prefix}${String(nextNumber).padStart(3, '0')}`;
+  }
+
+  private async initializeVariantStockEntries(
+    tx: Prisma.TransactionClient,
+    variantId: string,
+    options?: {
+      warehouseId?: string | null;
+      branchId?: string | null;
+      initialQuantity?: Prisma.Decimal;
+    },
+  ) {
+    const warehouses = options?.warehouseId
+      ? await tx.warehouse.findMany({
+          where: {
+            id: options.warehouseId,
+            isActive: true,
+            isSystem: false,
+          },
+          select: { id: true },
+        })
+      : await tx.warehouse.findMany({
+          where: {
+            isActive: true,
+            isSystem: false,
+            allowOperations: true,
+            ...(options?.branchId ? { branchId: options.branchId } : {}),
+          },
+          select: { id: true },
+        });
+
+    for (const wh of warehouses) {
+      const qty =
+        options?.warehouseId && options.initialQuantity !== undefined
+          ? options.initialQuantity
+          : new Prisma.Decimal(0);
+
+      await tx.warehouseStock.upsert({
+        where: {
+          warehouseId_variantId: {
+            warehouseId: wh.id,
+            variantId,
+          },
+        },
+        update: {},
+        create: {
+          warehouseId: wh.id,
+          variantId,
+          quantity: qty,
+          reservedQuantity: new Prisma.Decimal(0),
+        },
+      });
+    }
+
+    return warehouses;
+  }
+
   async findProducts(query: CatalogQueryDto) {
     const where: Prisma.ProductWhereInput = {
       deletedAt: null,
@@ -1148,27 +1203,84 @@ export class ProductsService {
     return row;
   }
 
+  async ensureDefaultVariantForProduct(
+    productId: string,
+    tx: Prisma.TransactionClient = this.prisma,
+  ) {
+    const product = await tx.product.findFirst({
+      where: {
+        id: productId,
+        deletedAt: null,
+      },
+      include: {
+        variants: {
+          where: {
+            deletedAt: null,
+          },
+          orderBy: [
+            { isDefault: 'desc' },
+            { createdAt: 'asc' },
+          ],
+        },
+      },
+    });
+
+    if (!product) {
+      throw new NotFoundError(
+        'PRODUCT_NOT_FOUND',
+        'El producto no existe.',
+      );
+    }
+
+    if (product.variants.length > 0) {
+      return product.variants[0]!;
+    }
+
+    const baseSku = `${product.code}-DEF`.toUpperCase().slice(0, 80);
+    let candidateSku = baseSku;
+    let suffix = 1;
+
+    while (
+      await tx.productVariant.findUnique({
+        where: { sku: candidateSku },
+        select: { id: true },
+      })
+    ) {
+      const tag = `-DEF${suffix}`;
+      candidateSku = `${product.code.slice(0, 80 - tag.length)}${tag}`.toUpperCase();
+      suffix += 1;
+    }
+
+    return tx.productVariant.create({
+      data: {
+        productId: product.id,
+        sku: candidateSku,
+        name: product.name.slice(0, 160),
+        attributes: {},
+        unitOfMeasureId: product.unitOfMeasureId,
+        ...(product.purchasePrice === null || product.purchasePrice === undefined
+          ? {}
+          : { purchasePrice: product.purchasePrice }),
+        ...(product.profitMarginPct === null || product.profitMarginPct === undefined
+          ? {}
+          : { profitMarginPct: product.profitMarginPct }),
+        ...(product.salePrice === null || product.salePrice === undefined
+          ? {}
+          : { salePrice: product.salePrice }),
+        ...(product.minSalePrice === null || product.minSalePrice === undefined
+          ? {}
+          : { minSalePrice: product.minSalePrice }),
+        isDefault: true,
+        isActive: true,
+      },
+    });
+  }
+
   async createProduct(
     user: AuthenticatedUser,
     dto: CreateProductDto,
     meta: RequestMeta,
   ) {
-    const code = dto.code.toUpperCase();
-
-    const exists =
-      await this.prisma.product.findUnique({
-        where: {
-          code,
-        },
-      });
-
-    if (exists) {
-      throw new ConflictError(
-        'PRODUCT_CODE_EXISTS',
-        'El código de producto ya está registrado.',
-      );
-    }
-
     await this.assertCategoryActive(
       dto.categoryId,
     );
@@ -1183,8 +1295,45 @@ export class ProductsService {
       );
     }
 
-    const row =
-      await this.prisma.product.create({
+    const hasVariants = Boolean(dto.hasVariants);
+    const initialStockValue =
+      !hasVariants &&
+      dto.initialStock !== undefined &&
+      dto.initialStock !== null
+        ? Number(dto.initialStock)
+        : 0;
+
+    const computedSalePrice =
+      dto.purchasePrice !== undefined
+        ? Number(
+            (
+              dto.purchasePrice *
+              (1 + (dto.profitMarginPct ?? 0) / 100)
+            ).toFixed(2),
+          )
+        : undefined;
+
+    const row = await this.prisma.$transaction(async (tx) => {
+      const requestedCode = dto.code?.trim().toUpperCase();
+      const code =
+        requestedCode || (await this.generateNextProductCode(tx));
+
+      if (requestedCode) {
+        const exists = await tx.product.findUnique({
+          where: {
+            code,
+          },
+        });
+
+        if (exists) {
+          throw new ConflictError(
+            'PRODUCT_CODE_EXISTS',
+            'El código de producto ya está registrado.',
+          );
+        }
+      }
+
+      const createdProduct = await tx.product.create({
         data: {
           code,
           name: dto.name,
@@ -1196,6 +1345,32 @@ export class ProductsService {
             dto.brandId ?? null,
           unitOfMeasureId:
             dto.unitOfMeasureId,
+          branchId:
+            dto.branchId ?? null,
+          warehouseId:
+            dto.warehouseId ?? null,
+          imageUrl:
+            dto.imageUrl ?? null,
+          ...(dto.purchasePrice === undefined
+            ? {}
+            : {
+                purchasePrice: new Prisma.Decimal(dto.purchasePrice),
+              }),
+          ...(dto.profitMarginPct === undefined
+            ? {}
+            : {
+                profitMarginPct: new Prisma.Decimal(dto.profitMarginPct),
+              }),
+          ...(computedSalePrice === undefined
+            ? {}
+            : {
+                salePrice: new Prisma.Decimal(computedSalePrice),
+              }),
+          ...(dto.minSalePrice === undefined
+            ? {}
+            : {
+                minSalePrice: new Prisma.Decimal(dto.minSalePrice),
+              }),
           status:
             dto.isActive === false
               ? ProductStatus.INACTIVE
@@ -1205,12 +1380,84 @@ export class ProductsService {
           createdByUserId:
             user.id,
         },
+      });
+
+      const targetVariants: { id: string }[] = [];
+
+      if (!hasVariants) {
+        const defaultVariant = await this.ensureDefaultVariantForProduct(
+          createdProduct.id,
+          tx,
+        );
+        targetVariants.push({ id: defaultVariant.id });
+      } else {
+        const activeVariants = await tx.productVariant.findMany({
+          where: {
+            productId: createdProduct.id,
+            deletedAt: null,
+            isActive: true,
+          },
+          select: { id: true },
+        });
+        targetVariants.push(...activeVariants);
+      }
+
+      const qtyDecimal = new Prisma.Decimal(
+        !hasVariants && dto.warehouseId ? initialStockValue : 0,
+      );
+
+      for (const variant of targetVariants) {
+        await this.initializeVariantStockEntries(tx, variant.id, {
+          warehouseId: !hasVariants ? dto.warehouseId : null,
+          branchId: dto.branchId,
+          initialQuantity: qtyDecimal,
+        });
+      }
+
+      if (!hasVariants && dto.warehouseId && initialStockValue > 0 && targetVariants[0]) {
+        const defaultVariantId = targetVariants[0].id;
+        const movCode = `INI-${Date.now().toString().slice(-8)}-${Math.floor(
+          Math.random() * 90 + 10,
+        )}`;
+
+        await tx.inventoryMovement.create({
+          data: {
+            code: movCode.slice(0, 50),
+            type: InventoryMovementType.INITIAL_STOCK,
+            status: InventoryMovementStatus.CONFIRMED,
+            warehouseId: dto.warehouseId,
+            variantId: defaultVariantId,
+            quantity: qtyDecimal,
+            previousBalance: new Prisma.Decimal(0),
+            newBalance: qtyDecimal,
+            reason: 'Stock inicial al registrar producto',
+            reference: code,
+            createdByUserId: user.id,
+            confirmedAt: new Date(),
+          },
+        });
+      }
+
+      return tx.product.findUniqueOrThrow({
+        where: {
+          id: createdProduct.id,
+        },
         include: {
           category: true,
           brand: true,
           unitOfMeasure: true,
+          variants: {
+            where: {
+              deletedAt: null,
+            },
+            include: {
+              unitOfMeasure: true,
+              barcodes: true,
+            },
+          },
         },
       });
+    });
 
     await this.recordAudit(
       user,
@@ -1500,6 +1747,18 @@ export class ProductsService {
       dto.unitOfMeasureId,
     );
 
+    const computedSalePrice =
+      dto.purchasePrice !== undefined
+        ? Number(
+            (
+              dto.purchasePrice *
+              (1 + (dto.profitMarginPct ?? 0) / 100)
+            ).toFixed(2),
+          )
+        : undefined;
+
+    const isVariantActive = dto.isActive ?? true;
+
     const row =
       await this.prisma.$transaction(
         async (tx) => {
@@ -1515,7 +1774,7 @@ export class ProductsService {
             });
           }
 
-          return tx.productVariant.create({
+          const createdVariant = await tx.productVariant.create({
             data: {
               productId,
               sku,
@@ -1525,16 +1784,44 @@ export class ProductsService {
                   {}) as Prisma.InputJsonValue,
               unitOfMeasureId:
                 dto.unitOfMeasureId,
+              ...(dto.purchasePrice === undefined
+                ? {}
+                : {
+                    purchasePrice: new Prisma.Decimal(dto.purchasePrice),
+                  }),
+              ...(dto.profitMarginPct === undefined
+                ? {}
+                : {
+                    profitMarginPct: new Prisma.Decimal(dto.profitMarginPct),
+                  }),
+              ...(computedSalePrice === undefined
+                ? {}
+                : {
+                    salePrice: new Prisma.Decimal(computedSalePrice),
+                  }),
+              ...(dto.minSalePrice === undefined
+                ? {}
+                : {
+                    minSalePrice: new Prisma.Decimal(dto.minSalePrice),
+                  }),
               isDefault:
                 dto.isDefault ?? false,
               isActive:
-                dto.isActive ?? true,
+                isVariantActive,
             },
             include: {
               unitOfMeasure: true,
               barcodes: true,
             },
           });
+
+          if (isVariantActive) {
+            await this.initializeVariantStockEntries(tx, createdVariant.id, {
+              branchId: product.branchId,
+            });
+          }
+
+          return createdVariant;
         },
       );
 
@@ -1583,6 +1870,33 @@ export class ProductsService {
       );
     }
 
+    const effectivePurchasePrice =
+      dto.purchasePrice !== undefined
+        ? dto.purchasePrice
+        : before.purchasePrice !== null && before.purchasePrice !== undefined
+          ? Number(before.purchasePrice)
+          : undefined;
+
+    const effectiveMarginPct =
+      dto.profitMarginPct !== undefined
+        ? dto.profitMarginPct
+        : before.profitMarginPct !== null && before.profitMarginPct !== undefined
+          ? Number(before.profitMarginPct)
+          : 0;
+
+    const shouldRecomputeSalePrice =
+      dto.purchasePrice !== undefined || dto.profitMarginPct !== undefined;
+
+    const computedSalePrice =
+      shouldRecomputeSalePrice && effectivePurchasePrice !== undefined
+        ? Number(
+            (
+              effectivePurchasePrice *
+              (1 + effectiveMarginPct / 100)
+            ).toFixed(2),
+          )
+        : undefined;
+
     const row =
       await this.prisma.$transaction(
         async (tx) => {
@@ -1599,7 +1913,7 @@ export class ProductsService {
             });
           }
 
-          return tx.productVariant.update({
+          const updatedVariant = await tx.productVariant.update({
             where: {
               id,
             },
@@ -1624,6 +1938,30 @@ export class ProductsService {
                       dto.unitOfMeasureId,
                   }),
 
+              ...(dto.purchasePrice === undefined
+                ? {}
+                : {
+                    purchasePrice: new Prisma.Decimal(dto.purchasePrice),
+                  }),
+
+              ...(dto.profitMarginPct === undefined
+                ? {}
+                : {
+                    profitMarginPct: new Prisma.Decimal(dto.profitMarginPct),
+                  }),
+
+              ...(computedSalePrice === undefined
+                ? {}
+                : {
+                    salePrice: new Prisma.Decimal(computedSalePrice),
+                  }),
+
+              ...(dto.minSalePrice === undefined
+                ? {}
+                : {
+                    minSalePrice: new Prisma.Decimal(dto.minSalePrice),
+                  }),
+
               ...(dto.isDefault === undefined
                 ? {}
                 : {
@@ -1643,6 +1981,14 @@ export class ProductsService {
               barcodes: true,
             },
           });
+
+          if (updatedVariant.isActive) {
+            await this.initializeVariantStockEntries(tx, updatedVariant.id, {
+              branchId: before.product.branchId,
+            });
+          }
+
+          return updatedVariant;
         },
       );
 

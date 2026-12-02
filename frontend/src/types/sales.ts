@@ -45,6 +45,8 @@ export interface SalesOrderVariant {
   sku: string;
   name: string;
   attributes?: Record<string, unknown> | null;
+  salePrice?: string | null;
+  minSalePrice?: string | null;
   product: { id: string; code: string; name: string };
   unitOfMeasure?: { id: string } | null;
 }

@@ -1,4 +1,3 @@
-
 'use client';
 
 import * as React from 'react';
@@ -79,7 +78,6 @@ interface WarehouseFormData {
   branchId: string;
   address: string;
   phone: string;
-  responsibleId: string;
   isDefault: string;
   isActive: boolean;
 }
@@ -121,13 +119,35 @@ const INITIAL_FORM: WarehouseFormData = {
   branchId: '',
   address: '',
   phone: '',
-  responsibleId: '',
   isDefault: 'false',
   isActive: true,
 };
 
 function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
+}
+
+function extractWarehouseRows(result: WarehouseListResponse): Warehouse[] {
+  const data = result.data;
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.rows)) return data.rows;
+  return [];
+}
+
+function computeNextWarehouseCode(warehouses: Warehouse[]): string {
+  let maxNumber = 0;
+
+  for (const warehouse of warehouses) {
+    const match = /^ALM-(\d+)$/i.exec((warehouse.code ?? '').trim());
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isSafeInteger(parsed) && parsed > maxNumber) {
+        maxNumber = parsed;
+      }
+    }
+  }
+
+  return `ALM-${String(maxNumber + 1).padStart(3, '0')}`;
 }
 
 export function WarehousesPage() {
@@ -195,13 +215,8 @@ export function WarehousesPage() {
   // Normalizar respuesta del backend
   const applyWarehouseResponse = React.useCallback(
     (result: WarehouseListResponse) => {
+      const records = extractWarehouseRows(result);
       const data = result.data;
-
-      const records = Array.isArray(data)
-        ? data
-        : Array.isArray(data?.rows)
-          ? data.rows
-          : [];
 
       const count = Array.isArray(data)
         ? Number(result.meta?.total ?? records.length)
@@ -325,10 +340,29 @@ export function WarehousesPage() {
   }, []);
 
   // Abrir modal de registro
-  const openCreateDialog = () => {
+  const openCreateDialog = async () => {
     if (!canCreate) return;
 
+    let candidateWarehouses = rows;
+    try {
+      const allResult = (await apiFetch('/warehouses?page=1&pageSize=100', {
+        skipAuthRefresh: true,
+      })) as WarehouseListResponse;
+      const fetched = extractWarehouseRows(allResult);
+      if (fetched.length > 0) {
+        candidateWarehouses = fetched;
+      }
+    } catch {
+      // Usa las filas ya cargadas si falla la consulta completa
+    }
+
+    const nextCode = computeNextWarehouseCode(candidateWarehouses);
+
     resetForm();
+    setFormData({
+      ...INITIAL_FORM,
+      code: nextCode,
+    });
     setErrorMessage('');
     setIsDialogOpen(true);
 
@@ -349,7 +383,6 @@ export function WarehousesPage() {
       branchId: warehouse.branchId ?? '',
       address: warehouse.address ?? '',
       phone: warehouse.phone ?? '',
-      responsibleId: warehouse.responsibleId ?? '',
       isDefault: warehouse.isDefault ? 'true' : 'false',
       isActive: warehouse.isActive,
     });
@@ -385,13 +418,11 @@ export function WarehousesPage() {
       await apiFetch('/warehouses', {
         method: 'POST',
         body: {
-          code: formData.code.trim(),
           name: formData.name.trim(),
-          type: formData.type,
+          type: 'BRANCH',
           branchId: formData.branchId.trim() || null,
           address: formData.address.trim() || null,
           phone: formData.phone.trim() || null,
-          responsibleId: formData.responsibleId.trim() || null,
           isDefault: formData.isDefault === 'true',
           isActive: formData.isActive,
         },
@@ -438,11 +469,10 @@ export function WarehousesPage() {
         method: 'PATCH',
         body: {
           name: formData.name.trim(),
-          type: formData.type,
+          type: formData.type || 'BRANCH',
           branchId: formData.branchId.trim() || null,
           address: formData.address.trim() || null,
           phone: formData.phone.trim() || null,
-          responsibleId: formData.responsibleId.trim() || null,
           isDefault: formData.isDefault === 'true',
         },
         skipAuthRefresh: true,
@@ -579,7 +609,7 @@ export function WarehousesPage() {
         {canCreate && (
           <Button
             type="button"
-            onClick={openCreateDialog}
+            onClick={() => void openCreateDialog()}
           >
             <PlusIcon className="me-2 size-4" aria-hidden />
             Registrar almacén
@@ -906,7 +936,7 @@ export function WarehousesPage() {
 
             <DialogDescription>
               {formMode === 'create'
-                ? 'Complete los datos para registrar un almacén.'
+                ? 'Complete los datos para registrar un almacén. El código se genera automáticamente.'
                 : 'Modifique los datos del almacén seleccionado.'}
             </DialogDescription>
 
@@ -934,24 +964,18 @@ export function WarehousesPage() {
                     htmlFor="warehouse-code"
                     className="text-sm font-medium"
                   >
-                    Código *
+                    Código (automático)
                   </label>
 
                   <input
                     id="warehouse-code"
                     type="text"
                     value={formData.code}
-                    onChange={(event) =>
-                      setFormData((current) => ({
-                        ...current,
-                        code: event.target.value,
-                      }))
-                    }
-                    disabled={isSaving || formMode === 'update'}
-                    required
+                    readOnly
+                    disabled
                     maxLength={30}
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm"
-                    placeholder="Ej.: ALM-01"
+                    className="w-full rounded-md border border-border bg-muted/50 px-3 py-2 text-sm text-muted-foreground focus:outline-none disabled:opacity-75"
+                    placeholder="ALM-001"
                   />
                 </div>
 
@@ -982,48 +1006,13 @@ export function WarehousesPage() {
                   />
                 </div>
 
-                {/* Tipo */}
-                <div className="space-y-1">
-                  <label
-                    htmlFor="warehouse-type"
-                    className="text-sm font-medium"
-                  >
-                    Tipo
-                  </label>
-
-                  <select
-                    id="warehouse-type"
-                    value={formData.type}
-                    onChange={(event) =>
-                      setFormData((current) => ({
-                        ...current,
-                        type: event.target.value,
-                        branchId:
-                          event.target.value === 'TRANSIT'
-                            ? ''
-                            : current.branchId,
-                      }))
-                    }
-                    disabled={isSaving}
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm"
-                  >
-                    <option value="BRANCH">Sucursal</option>
-                    <option value="CENTRAL">Central</option>
-                    <option value="SECONDARY">Secundario</option>
-                    <option value="SHOWROOM">Showroom</option>
-                    <option value="WORKSHOP">Taller</option>
-                    <option value="TRANSIT">En tránsito</option>
-                    <option value="OTHER">Otro</option>
-                  </select>
-                </div>
-
                 {/* Sucursal */}
                 <div className="space-y-1">
                   <label
                     htmlFor="warehouse-branch"
                     className="text-sm font-medium"
                   >
-                    Sucursal
+                    Sucursal *
                   </label>
 
                   <select
@@ -1035,12 +1024,8 @@ export function WarehousesPage() {
                         branchId: event.target.value,
                       }))
                     }
-                    disabled={
-                      isSaving ||
-                      isLoadingBranches ||
-                      formData.type === 'TRANSIT'
-                    }
-                    required={formData.type !== 'TRANSIT'}
+                    disabled={isSaving || isLoadingBranches}
+                    required
                     className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
                   >
                     <option value="">
@@ -1070,37 +1055,6 @@ export function WarehousesPage() {
                         No hay sucursales disponibles.
                       </p>
                     )}
-
-                  {formData.type === 'TRANSIT' && (
-                    <p className="text-xs text-muted-foreground">
-                      Los almacenes de tránsito no requieren una sucursal.
-                    </p>
-                  )}
-                </div>
-
-                {/* Responsable */}
-                <div className="space-y-1">
-                  <label
-                    htmlFor="warehouse-responsible"
-                    className="text-sm font-medium"
-                  >
-                    ID del responsable
-                  </label>
-
-                  <input
-                    id="warehouse-responsible"
-                    type="text"
-                    value={formData.responsibleId}
-                    onChange={(event) =>
-                      setFormData((current) => ({
-                        ...current,
-                        responsibleId: event.target.value,
-                      }))
-                    }
-                    disabled={isSaving}
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm"
-                    placeholder="ID del usuario"
-                  />
                 </div>
 
                 {/* Predeterminado */}
@@ -1218,9 +1172,7 @@ export function WarehousesPage() {
                 <Button
                   type="submit"
                   disabled={
-                    isSaving ||
-                    (formData.type !== 'TRANSIT' &&
-                      (!formData.branchId || branches.length === 0))
+                    isSaving || !formData.branchId || branches.length === 0
                   }
                 >
                   {isSaving

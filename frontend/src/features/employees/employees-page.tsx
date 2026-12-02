@@ -1,4 +1,3 @@
-
 'use client';
 
 import * as React from 'react';
@@ -78,7 +77,6 @@ interface EmployeeFormData {
   phone: string;
   email: string;
   branchId: string;
-  userId: string;
   hireDate: string;
   status: string;
   notes: string;
@@ -122,25 +120,6 @@ interface BranchListResponse {
   };
 }
 
-interface User {
-  id: string;
-  email: string;
-  username?: string | null;
-  firstName?: string | null;
-  lastName?: string | null;
-  status?: string;
-}
-
-interface UserListResponse {
-  data?: User[];
-  meta?: {
-    page?: number;
-    pageSize?: number;
-    total?: number;
-    totalPages?: number;
-  };
-}
-
 const INITIAL_FORM: EmployeeFormData = {
   code: '',
   firstName: '',
@@ -151,7 +130,6 @@ const INITIAL_FORM: EmployeeFormData = {
   phone: '',
   email: '',
   branchId: '',
-  userId: '',
   hireDate: '',
   status: 'ACTIVE',
   notes: '',
@@ -163,12 +141,60 @@ const inputClass =
 
 const labelClass = 'mb-1 block text-sm font-medium text-foreground';
 
+function isSellerEmployee(employee: Employee): boolean {
+  if (employee.seller) return true;
+  if (employee.code?.trim().toUpperCase().startsWith('VEN-')) return true;
+  return (employee.position ?? '').trim().toLowerCase() === 'vendedor';
+}
+
+function getNextEmployeeCode(
+  employees: Employee[],
+  isSeller: boolean,
+): string {
+  const prefix = isSeller ? 'VEN' : 'USU';
+  const pattern = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+  let maxNumber = 0;
+
+  for (const emp of employees) {
+    const matchesPrefix = isSeller
+      ? isSellerEmployee(emp)
+      : !isSellerEmployee(emp);
+
+    if (!matchesPrefix) continue;
+
+    const code = (emp.code ?? '').trim();
+    const match = code.match(pattern);
+
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed > maxNumber) {
+        maxNumber = parsed;
+      }
+    } else {
+      const trailingMatch = code.match(/(\d+)$/);
+      if (trailingMatch) {
+        const parsed = Number.parseInt(trailingMatch[1], 10);
+        if (Number.isFinite(parsed) && parsed > maxNumber) {
+          maxNumber = parsed;
+        }
+      }
+    }
+  }
+
+  const nextNumber = maxNumber + 1;
+  const padded = String(nextNumber).padStart(3, '0');
+  return `${prefix}-${padded}`;
+}
+
 export function EmployeesPage() {
   const router = useRouter();
   const { can } = usePermissions();
 
   // List state
   const [rows, setRows] = React.useState<Employee[]>([]);
+  const [allEmployeesForCode, setAllEmployeesForCode] = React.useState<
+    Employee[]
+  >([]);
   const [total, setTotal] = React.useState(0);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(10);
@@ -198,14 +224,35 @@ export function EmployeesPage() {
   const [isLoadingBranches, setIsLoadingBranches] =
     React.useState(false);
 
-  // Users available for employee
-  const [availableUsers, setAvailableUsers] = React.useState<User[]>([]);
-  const [isLoadingUsers, setIsLoadingUsers] =
-    React.useState(false);
-
   const canCreate = can('employees.employee.create');
   const canUpdate = can('employees.employee.update');
   const canRead = can('employees.employee.read');
+
+  // Load employees to calculate next correlative code accurately
+  const loadCodeReferenceEmployees = React.useCallback(async () => {
+    if (!canRead) {
+      setAllEmployeesForCode([]);
+      return;
+    }
+
+    try {
+      const params = new URLSearchParams({
+        page: '1',
+        pageSize: '100',
+      });
+
+      const result = await apiFetch<EmployeeListResponse>(
+        `/employees?${params.toString()}`,
+        {
+          skipAuthRefresh: true,
+        },
+      );
+
+      setAllEmployeesForCode(result?.data ?? []);
+    } catch {
+      // Si falla la consulta de referencia, se usa la lista ya cargada
+    }
+  }, [canRead]);
 
   // Load employees
   const loadEmployees = React.useCallback(async () => {
@@ -222,9 +269,15 @@ export function EmployeesPage() {
       const params = new URLSearchParams({
         page: String(page),
         pageSize: String(pageSize),
-        search,
-        status,
       });
+
+      if (search.trim()) {
+        params.set('search', search.trim());
+      }
+
+      if (status) {
+        params.set('status', status);
+      }
 
       const result = await apiFetch<EmployeeListResponse>(
         `/employees?${params.toString()}`,
@@ -247,6 +300,10 @@ export function EmployeesPage() {
   React.useEffect(() => {
     loadEmployees();
   }, [loadEmployees]);
+
+  React.useEffect(() => {
+    loadCodeReferenceEmployees();
+  }, [loadCodeReferenceEmployees]);
 
   // Load active branches
   const loadBranches = React.useCallback(async () => {
@@ -275,37 +332,28 @@ export function EmployeesPage() {
     }
   }, []);
 
-  // Load users available to associate with an employee
-  const loadAvailableUsers = React.useCallback(async () => {
-    setIsLoadingUsers(true);
-
-    try {
-      const params = new URLSearchParams({
-        page: '1',
-        pageSize: '100',
-        availableForEmployee: 'true',
-      });
-
-      const result = await apiFetch<UserListResponse>(
-        `/users?${params.toString()}`,
-        {
-          skipAuthRefresh: true,
-        },
-      );
-
-      setAvailableUsers(result?.data ?? []);
-    } catch (error) {
-      console.error('Error loading available users:', error);
-      setAvailableUsers([]);
-    } finally {
-      setIsLoadingUsers(false);
-    }
-  }, []);
-
   React.useEffect(() => {
     loadBranches();
-    loadAvailableUsers();
-  }, [loadBranches, loadAvailableUsers]);
+  }, [loadBranches]);
+
+  const codeSourceList =
+    allEmployeesForCode.length > 0 ? allEmployeesForCode : rows;
+
+  // Keep generated code synchronized when creating an employee
+  React.useEffect(() => {
+    if (!dialogOpen || formMode !== 'create') return;
+
+    const generated = getNextEmployeeCode(
+      codeSourceList,
+      formData.isSeller,
+    );
+
+    setFormData((previous) =>
+      previous.code === generated
+        ? previous
+        : { ...previous, code: generated },
+    );
+  }, [dialogOpen, formMode, formData.isSeller, codeSourceList]);
 
   // Form helpers
   const updateField = <K extends keyof EmployeeFormData>(
@@ -319,10 +367,15 @@ export function EmployeesPage() {
   };
 
   const openCreateDialog = () => {
+    const initialCode = getNextEmployeeCode(codeSourceList, false);
     setFormMode('create');
     setEditingId(null);
     setFormError('');
-    setFormData({ ...INITIAL_FORM });
+    setFormData({
+      ...INITIAL_FORM,
+      code: initialCode,
+      isSeller: false,
+    });
     setDialogOpen(true);
   };
 
@@ -341,13 +394,12 @@ export function EmployeesPage() {
       phone: employee.phone ?? '',
       email: employee.email ?? '',
       branchId: employee.branch?.id ?? employee.branchId ?? '',
-      userId: employee.user?.id ?? employee.userId ?? '',
       hireDate: employee.hireDate
         ? employee.hireDate.substring(0, 10)
         : '',
       status: employee.status ?? 'ACTIVE',
       notes: employee.notes ?? '',
-      isSeller: false,
+      isSeller: isSellerEmployee(employee),
     });
 
     setDialogOpen(true);
@@ -412,10 +464,16 @@ export function EmployeesPage() {
 
     setIsSaving(true);
 
+    const resolvedCode =
+      formMode === 'create'
+        ? formData.code.trim() ||
+          getNextEmployeeCode(codeSourceList, formData.isSeller)
+        : formData.code.trim();
+
     const payload = {
       ...(formMode === 'create'
         ? {
-            code: formData.code.trim(),
+            code: resolvedCode,
           }
         : {}),
 
@@ -428,12 +486,7 @@ export function EmployeesPage() {
       phone: formData.phone.trim() || null,
       email: formData.email.trim().toLowerCase() || null,
       branchId: formData.branchId || null,
-
-      // Cuando se crea un vendedor, el backend genera el usuario.
-      userId:
-        formMode === 'create' && formData.isSeller
-          ? null
-          : formData.userId || null,
+      userId: null,
 
       hireDate: formData.hireDate
         ? new Date(`${formData.hireDate}T00:00:00`)
@@ -483,7 +536,7 @@ export function EmployeesPage() {
       setFormData({ ...INITIAL_FORM });
       setFormError('');
 
-      await loadAvailableUsers();
+      await loadCodeReferenceEmployees();
       await loadEmployees();
       router.refresh();
     } catch (error) {
@@ -781,14 +834,18 @@ export function EmployeesPage() {
                 <input
                   type="text"
                   value={formData.code}
-                  onChange={(event) =>
-                    updateField('code', event.target.value)
-                  }
+                  readOnly
                   disabled={isSaving || formMode === 'update'}
                   required
                   className={inputClass}
-                  placeholder="Ej.: EMP-001"
+                  placeholder={formData.isSeller ? 'VEN-001' : 'USU-001'}
                 />
+
+                {formMode === 'create' && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Generado automáticamente ({formData.isSeller ? 'VEN-### para vendedor' : 'USU-### para usuario'}).
+                  </p>
+                )}
               </div>
 
               {/* Primer nombre */}
@@ -863,13 +920,22 @@ export function EmployeesPage() {
                 <input
                   type="text"
                   value={formData.position}
-                  onChange={(event) =>
-                    updateField('position', event.target.value)
-                  }
+                  onChange={(event) => {
+                    const nextPosition = event.target.value;
+                    const normalized = nextPosition.trim().toLowerCase();
+                    setFormData((previous) => ({
+                      ...previous,
+                      position: nextPosition,
+                      isSeller:
+                        formMode === 'create' && normalized === 'vendedor'
+                          ? true
+                          : previous.isSeller,
+                    }));
+                  }}
                   disabled={isSaving}
                   required
                   className={inputClass}
-                  placeholder="Ej.: Gerente"
+                  placeholder="Ej.: Vendedor"
                 />
               </div>
 
@@ -963,50 +1029,6 @@ export function EmployeesPage() {
                 </p>
               </div>
 
-              {/* Usuario existente */}
-              {!(formMode === 'create' && formData.isSeller) && (
-                <div>
-                  <label className={labelClass}>Usuario</label>
-
-                  <select
-                    value={formData.userId}
-                    onChange={(event) =>
-                      updateField('userId', event.target.value)
-                    }
-                    disabled={isSaving || isLoadingUsers}
-                    className={inputClass}
-                  >
-                    <option value="">
-                      {isLoadingUsers
-                        ? 'Cargando usuarios...'
-                        : 'Sin usuario asociado'}
-                    </option>
-
-                    {availableUsers.map((user) => {
-                      const fullName = [
-                        user.firstName,
-                        user.lastName,
-                      ]
-                        .filter(Boolean)
-                        .join(' ');
-
-                      const displayName =
-                        user.username || fullName || user.email;
-
-                      return (
-                        <option key={user.id} value={user.id}>
-                          {displayName} - {user.email}
-                        </option>
-                      );
-                    })}
-                  </select>
-
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Opcional. Puede asociar una cuenta existente.
-                  </p>
-                </div>
-              )}
-
               {/* Fecha contratación */}
               <div>
                 <label className={labelClass}>
@@ -1055,7 +1077,6 @@ export function EmployeesPage() {
                           setFormData((previous) => ({
                             ...previous,
                             isSeller: checked,
-                            userId: checked ? '' : previous.userId,
                           }));
                         }}
                         disabled={isSaving}

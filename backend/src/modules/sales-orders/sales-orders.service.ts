@@ -173,10 +173,52 @@ export class SalesOrdersService {
         deletedAt: null,
         product: { isActive: true, status: 'ACTIVE', deletedAt: null },
       },
-      select: { id: true, sku: true, name: true },
+      select: {
+        id: true,
+        sku: true,
+        name: true,
+        salePrice: true,
+        minSalePrice: true,
+      },
     });
     if (variants.length !== ids.length) {
       throw new BusinessRuleError('SALES_VARIANT_INVALID', 'Una o más variantes no existen, están inactivas o pertenecen a productos no disponibles.');
+    }
+
+    return variants;
+  }
+
+  private assertMinimumSalePrices(
+    items: CreateSalesOrderDto['items'],
+    variants: Array<{
+      id: string;
+      sku: string;
+      minSalePrice: Prisma.Decimal | null;
+    }>,
+  ): void {
+    const byId = new Map(variants.map((variant) => [variant.id, variant]));
+
+    for (const item of items) {
+      const variant = byId.get(item.variantId);
+      if (!variant?.minSalePrice) continue;
+
+      const unitPrice = new Prisma.Decimal(item.unitPrice);
+      const discountPct = new Prisma.Decimal(item.discountPct ?? 0);
+      const factor = new Prisma.Decimal(100).minus(discountPct).div(100);
+      const effectivePrice = unitPrice.mul(factor).toDecimalPlaces(2);
+
+      if (effectivePrice.lessThan(variant.minSalePrice)) {
+        throw new BusinessRuleError(
+          'SALES_PRICE_BELOW_MINIMUM',
+          `El precio de venta de "${variant.sku}" no puede ser inferior al mínimo permitido.`,
+          {
+            variantId: variant.id,
+            sku: variant.sku,
+            minSalePrice: variant.minSalePrice.toString(),
+            effectivePrice: effectivePrice.toString(),
+          },
+        );
+      }
     }
   }
 
@@ -196,43 +238,41 @@ export class SalesOrdersService {
     return { items: decimalItems, subtotal, tax: new Prisma.Decimal(0), total: subtotal };
   }
 
+  private async generateSalesOrderCode(
+    transaction: Prisma.TransactionClient,
+  ): Promise<string> {
+    // Bloqueo transaccional para evitar códigos duplicados
+    // cuando dos vendedores registran ventas simultáneamente.
+    // La expresión IS NULL devuelve un booleano compatible con Prisma,
+    // en lugar del valor void de pg_advisory_xact_lock.
+    await transaction.$queryRaw<Array<{ locked: boolean }>>`
+      SELECT
+        pg_advisory_xact_lock(
+          hashtext('eumaquimin:sales-order-code')::bigint
+        ) IS NULL AS locked
+    `;
 
-private async generateSalesOrderCode(
-  transaction: Prisma.TransactionClient,
-): Promise<string> {
-  // Bloqueo transaccional para evitar códigos duplicados
-  // cuando dos vendedores registran ventas simultáneamente.
-  // La expresión IS NULL devuelve un booleano compatible con Prisma,
-  // en lugar del valor void de pg_advisory_xact_lock.
-  await transaction.$queryRaw<Array<{ locked: boolean }>>`
-    SELECT
-      pg_advisory_xact_lock(
-        hashtext('eumaquimin:sales-order-code')::bigint
-      ) IS NULL AS locked
-  `;
+    const rows = await transaction.salesOrder.findMany({
+      where: {
+        code: { startsWith: 'VTA-' },
+      },
+      select: {
+        code: true,
+      },
+    });
 
-  const rows = await transaction.salesOrder.findMany({
-    where: {
-      code: { startsWith: 'VTA-' },
-    },
-    select: {
-      code: true,
-    },
-  });
+    let maximum = 0;
 
-  let maximum = 0;
+    for (const row of rows) {
+      const match = /^VTA-(\d+)$/.exec(row.code);
 
-  for (const row of rows) {
-    const match = /^VTA-(\d+)$/.exec(row.code);
-
-    if (match) {
-      maximum = Math.max(maximum, Number(match[1]));
+      if (match) {
+        maximum = Math.max(maximum, Number(match[1]));
+      }
     }
+
+    return `VTA-${String(maximum + 1).padStart(6, '0')}`;
   }
-
-  return `VTA-${String(maximum + 1).padStart(6, '0')}`;
-}
-
 
   private async findOrderOrThrow(id: string, transaction: Prisma.TransactionClient = this.prisma): Promise<SalesOrderWithRelations> {
     const order = await transaction.salesOrder.findUnique({ where: { id }, include: salesOrderInclude });
@@ -248,6 +288,109 @@ private async generateSalesOrderCode(
     if (!this.canManageOtherSellers(user) && order.seller.user.id !== user.id) {
       throw new ForbiddenError('SALES_SELLER_SCOPE_DENIED', 'No tiene autorización para acceder a ventas de otro vendedor.');
     }
+  }
+
+  async getWarehouseStock(warehouseId?: string) {
+    if (!warehouseId) {
+      return { data: [] };
+    }
+
+    const rows = await this.prisma.warehouseStock.findMany({
+      where: {
+        warehouseId,
+        warehouse: {
+          isActive: true,
+          allowOperations: true,
+          isSystem: false,
+        },
+      },
+      select: {
+        id: true,
+        warehouseId: true,
+        variantId: true,
+        quantity: true,
+        reservedQuantity: true,
+      },
+    });
+
+    return {
+      data: rows.map((row) => ({
+        id: row.id,
+        warehouseId: row.warehouseId,
+        variantId: row.variantId,
+        quantity: row.quantity.toString(),
+        reservedQuantity: row.reservedQuantity.toString(),
+        available: Math.max(0, row.quantity.minus(row.reservedQuantity).toNumber()),
+      })),
+    };
+  }
+
+  async getVariantAvailability(
+    _user: AuthenticatedUser,
+    variantId: string,
+    excludeWarehouseId?: string,
+  ) {
+    const variant = await this.prisma.productVariant.findFirst({
+      where: {
+        id: variantId,
+        isActive: true,
+        deletedAt: null,
+        product: { isActive: true, status: 'ACTIVE', deletedAt: null },
+      },
+      select: { id: true },
+    });
+
+    if (!variant) {
+      throw new NotFoundError('VARIANT_NOT_FOUND', 'La variante no existe o está inactiva.');
+    }
+
+    const rows = await this.prisma.warehouseStock.findMany({
+      where: {
+        variantId,
+        ...(excludeWarehouseId ? { warehouseId: { not: excludeWarehouseId } } : {}),
+        warehouse: {
+          isActive: true,
+          allowOperations: true,
+          isSystem: false,
+          branchId: { not: null },
+        },
+      },
+      include: {
+        warehouse: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            branchId: true,
+            branch: {
+              select: { id: true, code: true, name: true },
+            },
+          },
+        },
+      },
+      orderBy: [{ warehouse: { code: 'asc' } }],
+    });
+
+    const locations = rows
+      .map((row) => {
+        const available = row.quantity.minus(row.reservedQuantity);
+        return {
+          warehouseId: row.warehouse.id,
+          warehouseCode: row.warehouse.code,
+          warehouseName: row.warehouse.name,
+          branchId: row.warehouse.branch?.id ?? row.warehouse.branchId,
+          branchCode: row.warehouse.branch?.code ?? null,
+          branchName: row.warehouse.branch?.name ?? 'Sucursal',
+          available: available.toNumber(),
+        };
+      })
+      .filter((item) => item.available > 0);
+
+    return {
+      variantId,
+      hasStockElsewhere: locations.length > 0,
+      locations,
+    };
   }
 
   async getContext(user: AuthenticatedUser) {
@@ -393,7 +536,8 @@ private async generateSalesOrderCode(
     const sellerBranchIds = seller.branches.map((branch) => branch.branchId);
     await this.validateWarehouse(user, dto.warehouseId, sellerBranchIds);
     await this.validateCustomer(dto.customerId);
-    await this.validateVariants(dto.items);
+    const variants = await this.validateVariants(dto.items);
+    this.assertMinimumSalePrices(dto.items, variants);
     const totals = this.calculateItems(dto.items);
 
     const created = await this.prisma.$transaction(async (tx) => {
@@ -446,7 +590,10 @@ private async generateSalesOrderCode(
     const seller = await this.resolveSeller(user, before.sellerId);
     await this.validateWarehouse(user, nextWarehouseId, seller.branches.map((branch) => branch.branchId));
     if (dto.customerId !== undefined) await this.validateCustomer(dto.customerId);
-    if (dto.items) await this.validateVariants(dto.items);
+    if (dto.items) {
+      const variants = await this.validateVariants(dto.items);
+      this.assertMinimumSalePrices(dto.items, variants);
+    }
     const totals = dto.items ? this.calculateItems(dto.items) : null;
 
     const updated = await this.prisma.$transaction(async (tx) => {

@@ -16,12 +16,13 @@ const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
 
 export class CreateWarehouseDto {
-  @ApiProperty({ example: 'ALM-CENTRAL', maxLength: 30 })
+  @ApiPropertyOptional({ example: 'ALM-001', maxLength: 30 })
+  @IsOptional()
   @Transform(trim)
   @IsString()
   @MinLength(1)
   @MaxLength(30)
-  code!: string;
+  code?: string;
 
   @ApiProperty({ maxLength: 160 })
   @Transform(trim)

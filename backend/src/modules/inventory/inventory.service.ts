@@ -129,6 +129,108 @@ export class InventoryService {
     );
   }
 
+  private async resolveTargetVariant(
+    dto: AdjustStockDto,
+    tx: Prisma.TransactionClient,
+  ): Promise<{ id: string; sku: string; name: string }> {
+    if (dto.variantId) {
+      const variant = await tx.productVariant.findFirst({
+        where: {
+          id: dto.variantId,
+          isActive: true,
+          deletedAt: null,
+          product: { isActive: true, deletedAt: null },
+        },
+        select: { id: true, sku: true, name: true },
+      });
+      if (!variant) {
+        throw new BusinessRuleError(
+          'INVENTORY_VARIANT_INVALID',
+          'La variante no existe o no está disponible.',
+        );
+      }
+      return variant;
+    }
+
+    if (!dto.productId) {
+      throw new BusinessRuleError(
+        'INVENTORY_TARGET_REQUIRED',
+        'Debe indicar una variante o un producto.',
+      );
+    }
+
+    const product = await tx.product.findFirst({
+      where: {
+        id: dto.productId,
+        isActive: true,
+        deletedAt: null,
+      },
+      include: {
+        variants: {
+          where: { deletedAt: null, isActive: true },
+          orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+        },
+      },
+    });
+
+    if (!product) {
+      throw new BusinessRuleError(
+        'INVENTORY_PRODUCT_INVALID',
+        'El producto no existe o no está disponible.',
+      );
+    }
+
+    if (product.variants.length > 0) {
+      return {
+        id: product.variants[0]!.id,
+        sku: product.variants[0]!.sku,
+        name: product.variants[0]!.name,
+      };
+    }
+
+    const baseSku = `${product.code}-DEF`.toUpperCase().slice(0, 80);
+    let candidateSku = baseSku;
+    let suffix = 1;
+
+    while (
+      await tx.productVariant.findUnique({
+        where: { sku: candidateSku },
+        select: { id: true },
+      })
+    ) {
+      const tag = `-DEF${suffix}`;
+      candidateSku = `${product.code.slice(0, 80 - tag.length)}${tag}`.toUpperCase();
+      suffix += 1;
+    }
+
+    const createdVariant = await tx.productVariant.create({
+      data: {
+        productId: product.id,
+        sku: candidateSku,
+        name: product.name.slice(0, 160),
+        attributes: {},
+        unitOfMeasureId: product.unitOfMeasureId,
+        ...(product.purchasePrice === null || product.purchasePrice === undefined
+          ? {}
+          : { purchasePrice: product.purchasePrice }),
+        ...(product.profitMarginPct === null || product.profitMarginPct === undefined
+          ? {}
+          : { profitMarginPct: product.profitMarginPct }),
+        ...(product.salePrice === null || product.salePrice === undefined
+          ? {}
+          : { salePrice: product.salePrice }),
+        ...(product.minSalePrice === null || product.minSalePrice === undefined
+          ? {}
+          : { minSalePrice: product.minSalePrice }),
+        isDefault: true,
+        isActive: true,
+      },
+      select: { id: true, sku: true, name: true },
+    });
+
+    return createdVariant;
+  }
+
   async adjustStock(
     user: AuthenticatedUser,
     dto: AdjustStockDto,
@@ -171,29 +273,15 @@ export class InventoryService {
     }
     this.assertBranchAccess(user, warehouse.branchId);
 
-    const variant = await this.prisma.productVariant.findFirst({
-      where: {
-        id: dto.variantId,
-        isActive: true,
-        deletedAt: null,
-        product: { isActive: true, deletedAt: null },
-      },
-      select: { id: true, sku: true, name: true },
-    });
-    if (!variant) {
-      throw new BusinessRuleError(
-        'INVENTORY_VARIANT_INVALID',
-        'La variante no existe o no está disponible.',
-      );
-    }
-
     const movement = await this.prisma.$transaction(
       async (tx) => {
+        const variant = await this.resolveTargetVariant(dto, tx);
+
         const stock = await tx.warehouseStock.findUnique({
           where: {
             warehouseId_variantId: {
               warehouseId: dto.warehouseId,
-              variantId: dto.variantId,
+              variantId: variant.id,
             },
           },
         });
@@ -229,7 +317,7 @@ export class InventoryService {
           const created = await tx.warehouseStock.create({
             data: {
               warehouseId: dto.warehouseId,
-              variantId: dto.variantId,
+              variantId: variant.id,
               quantity: newBalance,
             },
           });
@@ -244,7 +332,7 @@ export class InventoryService {
               : InventoryMovementType.ADJUSTMENT_IN,
             status: InventoryMovementStatus.CONFIRMED,
             warehouseId: dto.warehouseId,
-            variantId: dto.variantId,
+            variantId: variant.id,
             quantity: quantity.abs(),
             previousBalance,
             newBalance,
@@ -264,6 +352,7 @@ export class InventoryService {
 
         return {
           view: this.toView(row),
+          variantId: variant.id,
           movementId: createdMovement.id,
           previousBalance,
           newBalance,
@@ -279,12 +368,12 @@ export class InventoryService {
       entityId: movement.view.id,
       beforeData: {
         warehouseId: dto.warehouseId,
-        variantId: dto.variantId,
+        variantId: movement.variantId,
         quantity: movement.previousBalance.toString(),
       },
       afterData: {
         warehouseId: dto.warehouseId,
-        variantId: dto.variantId,
+        variantId: movement.variantId,
         quantity: movement.newBalance.toString(),
         reason: dto.reason,
         movementId: movement.movementId,

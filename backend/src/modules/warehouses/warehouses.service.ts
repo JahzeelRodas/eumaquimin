@@ -104,17 +104,43 @@ export class WarehousesService {
     return this.toView(row);
   }
 
+  private async generateNextWarehouseCode(
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    const prefix = 'ALM-';
+
+    const existingWarehouses = await tx.warehouse.findMany({
+      where: {
+        code: {
+          startsWith: prefix,
+          mode: 'insensitive',
+        },
+      },
+      select: {
+        code: true,
+      },
+    });
+
+    let maxNumber = 0;
+    for (const item of existingWarehouses) {
+      const match = /^ALM-(\d+)$/i.exec(item.code.trim());
+      if (match) {
+        const parsed = Number(match[1]);
+        if (Number.isSafeInteger(parsed) && parsed > maxNumber) {
+          maxNumber = parsed;
+        }
+      }
+    }
+
+    const nextNumber = maxNumber + 1;
+    return `${prefix}${String(nextNumber).padStart(3, '0')}`;
+  }
+
   async create(
     user: AuthenticatedUser,
     dto: CreateWarehouseDto,
     meta: RequestMeta,
   ): Promise<WarehouseView> {
-    const code = dto.code.toUpperCase();
-    const existing = await this.prisma.warehouse.findUnique({ where: { code } });
-    if (existing) {
-      throw new ConflictError('WAREHOUSE_CODE_EXISTS', 'El código de almacén ya está en uso.');
-    }
-
     const type = dto.type ?? WarehouseType.BRANCH;
     const isSystem = type === WarehouseType.TRANSIT;
     if (isSystem && !user.isSuperAdmin) {
@@ -139,12 +165,32 @@ export class WarehousesService {
     if (dto.responsibleId) await this.assertResponsible(dto.responsibleId);
 
     const warehouse = await this.prisma.$transaction(async (transaction) => {
+      const requestedCode = dto.code?.trim().toUpperCase();
+      let code = requestedCode || (await this.generateNextWarehouseCode(transaction));
+
+      if (requestedCode) {
+        const existing = await transaction.warehouse.findUnique({ where: { code } });
+        if (existing) {
+          throw new ConflictError(
+            'WAREHOUSE_CODE_EXISTS',
+            'El código de almacén ya está en uso.',
+          );
+        }
+      } else {
+        while (await transaction.warehouse.findUnique({ where: { code }, select: { id: true } })) {
+          const match = /^ALM-(\d+)$/i.exec(code);
+          const currentNum = match ? Number(match[1]) : 0;
+          code = `ALM-${String(currentNum + 1).padStart(3, '0')}`;
+        }
+      }
+
       if (dto.isDefault) {
         await transaction.warehouse.updateMany({
           where: { branchId: dto.branchId ?? null, isDefault: true },
           data: { isDefault: false },
         });
       }
+
       return transaction.warehouse.create({
         data: {
           code,

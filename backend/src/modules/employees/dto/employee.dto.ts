@@ -1,4 +1,3 @@
-
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
@@ -37,12 +36,14 @@ const transformBoolean = ({ value }: { value: unknown }): unknown => {
 };
 
 export class CreateEmployeeDto {
-  @ApiProperty({ maxLength: 30 })
+  @ApiPropertyOptional({ maxLength: 30 })
+  @IsOptional()
+  @Transform(transformEmptyToUndefined)
   @Transform(trim)
   @IsString()
   @MinLength(1)
   @MaxLength(30)
-  code!: string;
+  code?: string;
 
   @ApiProperty({ maxLength: 100 })
   @Transform(trim)

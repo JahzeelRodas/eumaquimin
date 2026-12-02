@@ -13,12 +13,13 @@ const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
 
 export class CreateBranchDto {
-  @ApiProperty({ example: 'SUC-001', maxLength: 30 })
+  @ApiPropertyOptional({ example: 'SUC-001', maxLength: 30 })
+  @IsOptional()
   @Transform(trim)
   @IsString()
   @MinLength(1)
   @MaxLength(30)
-  code!: string;
+  code?: string;
 
   @ApiProperty({ example: 'Sucursal Central', maxLength: 160 })
   @Transform(trim)

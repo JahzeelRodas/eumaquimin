@@ -1,4 +1,3 @@
-
 'use client';
 
 import * as React from 'react';
@@ -74,6 +73,22 @@ const INITIAL_FORM: BranchFormData = {
   phone: '',
   isActive: true,
 };
+
+function computeNextBranchCode(branches: Branch[]): string {
+  let maxNumber = 0;
+
+  for (const branch of branches) {
+    const match = /^SUC-(\d+)$/i.exec((branch.code ?? '').trim());
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isSafeInteger(parsed) && parsed > maxNumber) {
+        maxNumber = parsed;
+      }
+    }
+  }
+
+  return `SUC-${String(maxNumber + 1).padStart(3, '0')}`;
+}
 
 export function BranchesPage() {
   const router = useRouter();
@@ -200,13 +215,30 @@ export function BranchesPage() {
   }, [buildQueryParams, canRead]);
 
   // Open create dialog
-  const openCreateDialog = () => {
+  const openCreateDialog = async () => {
     if (!canCreate) return;
+
+    let candidateBranches = rows;
+    try {
+      const allResult = (await apiFetch('/branches?page=1&pageSize=100', {
+        skipAuthRefresh: true,
+      })) as BranchListResponse;
+      if (Array.isArray(allResult.data)) {
+        candidateBranches = allResult.data;
+      }
+    } catch {
+      // Usa las filas ya cargadas si falla la consulta completa
+    }
+
+    const nextCode = computeNextBranchCode(candidateBranches);
 
     setFormMode('create');
     setEditingId(null);
     setOriginalIsActive(null);
-    setFormData({ ...INITIAL_FORM });
+    setFormData({
+      ...INITIAL_FORM,
+      code: nextCode,
+    });
     setErrorMessage('');
     setIsDialogOpen(true);
   };
@@ -256,7 +288,6 @@ export function BranchesPage() {
       await apiFetch('/branches', {
         method: 'POST',
         body: {
-          code: formData.code.trim(),
           name: formData.name.trim(),
           address: formData.address.trim() || undefined,
           phone: formData.phone.trim() || undefined,
@@ -422,7 +453,7 @@ export function BranchesPage() {
         </div>
 
         {canCreate && (
-          <Button type="button" onClick={openCreateDialog}>
+          <Button type="button" onClick={() => void openCreateDialog()}>
             <PlusIcon className="me-2 size-4" aria-hidden />
             Registrar sucursal
           </Button>
@@ -696,7 +727,7 @@ export function BranchesPage() {
 
             <DialogDescription>
               {formMode === 'create'
-                ? 'Complete los datos para registrar una nueva sucursal.'
+                ? 'Complete los datos para registrar una nueva sucursal. El código se genera automáticamente.'
                 : 'Modifique los datos de la sucursal seleccionada.'}
             </DialogDescription>
 
@@ -719,24 +750,18 @@ export function BranchesPage() {
                     htmlFor="branch-code"
                     className="text-sm font-medium"
                   >
-                    Código <span className="text-destructive">*</span>
+                    Código (automático)
                   </label>
 
                   <input
                     id="branch-code"
                     type="text"
                     value={formData.code}
-                    onChange={(event) =>
-                      setFormData((current) => ({
-                        ...current,
-                        code: event.target.value,
-                      }))
-                    }
-                    disabled={isSaving || formMode === 'update'}
-                    required
+                    readOnly
+                    disabled
                     maxLength={30}
-                    placeholder="Ej.: SUC-01"
-                    className="w-full rounded-md border border-border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:opacity-60"
+                    placeholder="SUC-001"
+                    className="w-full rounded-md border border-border bg-muted/50 px-3 py-2 text-sm text-muted-foreground focus:outline-none disabled:opacity-75"
                   />
                 </div>
 

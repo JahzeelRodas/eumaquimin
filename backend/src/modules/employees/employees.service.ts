@@ -1,4 +1,3 @@
-
 import { Injectable } from '@nestjs/common';
 import { Prisma, type EmployeeStatus } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
@@ -102,13 +101,41 @@ export class EmployeesService {
     return this.toView(row);
   }
 
+  private async generateEmployeeCode(
+    transaction: Prisma.TransactionClient,
+    isSeller: boolean,
+  ): Promise<string> {
+    const prefix = isSeller ? 'VEN' : 'USU';
+    const rows = await transaction.employee.findMany({
+      where: {
+        code: { startsWith: `${prefix}-`, mode: 'insensitive' },
+      },
+      select: { code: true },
+    });
+
+    let maxNumber = 0;
+    const regex = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+
+    for (const row of rows) {
+      const match = row.code.trim().match(regex);
+      if (match?.[1]) {
+        const num = Number.parseInt(match[1], 10);
+        if (Number.isFinite(num) && num > maxNumber) {
+          maxNumber = num;
+        }
+      }
+    }
+
+    return `${prefix}-${String(maxNumber + 1).padStart(3, '0')}`;
+  }
+
   async create(
     actor: AuthenticatedUser,
     dto: CreateEmployeeDto,
     meta: RequestMeta,
   ) {
-    const code = dto.code.toUpperCase();
     const isSeller = dto.isSeller === true;
+    const email = dto.email?.trim();
 
     if (isSeller && dto.userId) {
       throw new BusinessRuleError(
@@ -117,23 +144,10 @@ export class EmployeesService {
       );
     }
 
-    const email = dto.email?.trim();
-
-    if (isSeller && !email) {
+    if (!email) {
       throw new BusinessRuleError(
-        'EMPLOYEE_SELLER_EMAIL_REQUIRED',
-        'El correo electrónico es obligatorio para crear el usuario del vendedor.',
-      );
-    }
-
-    const existing = await this.prisma.employee.findUnique({
-      where: { code },
-    });
-
-    if (existing) {
-      throw new ConflictError(
-        'EMPLOYEE_CODE_EXISTS',
-        'El código de empleado ya está en uso.',
+        'EMPLOYEE_EMAIL_REQUIRED',
+        'El correo electrónico es obligatorio para crear la cuenta de acceso del empleado.',
       );
     }
 
@@ -159,6 +173,21 @@ export class EmployeesService {
     }
 
     const result = await this.prisma.$transaction(async (transaction) => {
+      const code = dto.code
+        ? dto.code.toUpperCase()
+        : await this.generateEmployeeCode(transaction, isSeller);
+
+      const existing = await transaction.employee.findUnique({
+        where: { code },
+      });
+
+      if (existing) {
+        throw new ConflictError(
+          'EMPLOYEE_CODE_EXISTS',
+          'El código de empleado ya está en uso.',
+        );
+      }
+
       let userId = dto.userId || null;
       let credentials: {
         username: string;
@@ -166,12 +195,12 @@ export class EmployeesService {
         temporaryPassword: string;
       } | null = null;
 
-      if (isSeller) {
+      if (!userId) {
         const createdUser =
           await this.usersService.createEmployeeUserInTransaction(
             transaction,
             {
-              email: email!,
+              email,
               firstName: dto.firstName,
               lastName: dto.lastName,
               branchIds: dto.branchId ? [dto.branchId] : [],
@@ -183,8 +212,8 @@ export class EmployeesService {
 
         if (!createdUser.user.username) {
           throw new BusinessRuleError(
-            'EMPLOYEE_SELLER_USERNAME_MISSING',
-            'No se pudo generar el nombre de usuario del vendedor.',
+            'EMPLOYEE_USERNAME_MISSING',
+            'No se pudo generar el nombre de usuario del empleado.',
           );
         }
 
@@ -205,7 +234,7 @@ export class EmployeesService {
           position: dto.position,
           department: dto.department || null,
           phone: dto.phone || null,
-          email: email?.toLowerCase() || null,
+          email: email.toLowerCase(),
           branchId: dto.branchId || null,
           userId,
           hireDate: dto.hireDate ? new Date(dto.hireDate) : null,
