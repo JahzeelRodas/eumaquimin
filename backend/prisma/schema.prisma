@@ -4,7 +4,7 @@
 // Fase 2: organización, almacenes, socios, capital, empleados,
 // vendedores, clientes, proveedores y configuración.
 // Fase 3: catálogo de productos e inventario.
-// Fase 4: modelos preliminares de órdenes de venta.
+// Fase 4: órdenes de venta, pagos a cuenta, cuentas por cobrar y pagos a vendedores.
 //
 // Las restricciones CHECK, índices parciales y triggers que Prisma no
 // representa se mantienen en las migraciones SQL versionadas.
@@ -138,13 +138,35 @@ enum InventoryCountStatus {
 }
 
 // ============================================================================
-// ENUM - FASE 4: ÓRDENES DE VENTA
+// ENUMS - FASE 4: ÓRDENES DE VENTA, PAGOS Y LIQUIDACIÓN A VENDEDORES
 // ============================================================================
 
 enum OrderStatus {
   DRAFT
   CONFIRMED
   CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  QR
+}
+
+enum PaymentStatus {
+  UNPAID
+  PARTIAL
+  PAID
+}
+
+enum PayoutPeriodType {
+  DAY
+  WEEK
+  MONTH
+}
+
+enum SellerCommissionStatus {
+  PENDING
+  PAID
 }
 
 // ============================================================================
@@ -196,6 +218,8 @@ model User {
   createdInventoryCounts     InventoryCount[]    @relation("InventoryCountCreatedBy")
   approvedInventoryCounts    InventoryCount[]    @relation("InventoryCountApprovedBy")
   createdSalesOrders         SalesOrder[]        @relation("SalesOrderCreatedBy")
+  salesOrderPayments         SalesOrderPayment[] @relation("SalesOrderPaymentReceivedBy")
+  createdSellerPayouts       SellerPayout[]      @relation("SellerPayoutCreatedBy")
 
   @@index([status])
   @@index([deletedAt])
@@ -576,6 +600,7 @@ model Seller {
   employee    Employee?      @relation(fields: [employeeId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   branches    SellerBranch[]
   salesOrders SalesOrder[]
+  payouts     SellerPayout[]
 
   @@index([isActive])
   @@map("sellers")
@@ -1046,43 +1071,84 @@ model InventoryCountItem {
 }
 
 // ============================================================================
-// FASE 4 - ÓRDENES DE VENTA
+// FASE 4 - ÓRDENES DE VENTA, PAGOS Y LIQUIDACIÓN A VENDEDORES
 // La creación de una orden en DRAFT no modifica existencias.
 // El descuento se registra al confirmar la orden mediante movimientos EXIT.
+// Los pagos pueden ser totales o a cuenta mediante SalesOrderPayment.
+// Las ventas confirmadas pueden liquidarse al vendedor por día/semana/mes.
 // ============================================================================
 
-model SalesOrder {
-  id                 String      @id @default(uuid(7)) @db.Uuid
-  code               String      @unique @db.VarChar(30)
-  customerId         String?     @map("customer_id") @db.Uuid
-  sellerId           String      @map("seller_id") @db.Uuid
-  warehouseId        String      @map("warehouse_id") @db.Uuid
-  createdByUserId    String      @map("created_by_user_id") @db.Uuid
-  status             OrderStatus @default(DRAFT)
-  orderDate          DateTime    @default(now()) @map("order_date") @db.Timestamptz(6)
-  confirmedAt        DateTime?   @map("confirmed_at") @db.Timestamptz(6)
-  cancelledAt        DateTime?   @map("cancelled_at") @db.Timestamptz(6)
-  subtotal           Decimal     @db.Decimal(18, 2)
-  tax                Decimal     @default(0) @db.Decimal(18, 2)
-  total              Decimal     @db.Decimal(18, 2)
-  notes              String?     @db.Text
-  cancellationReason String?     @map("cancellation_reason") @db.Text
-  createdAt          DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+model SellerPayout {
+  id               String         @id @default(uuid(7)) @db.Uuid
+  code             String         @unique @db.VarChar(40)
+  sellerId         String         @map("seller_id") @db.Uuid
+  periodType       PayoutPeriodType @map("period_type")
+  periodStart      DateTime       @map("period_start") @db.Timestamptz(6)
+  periodEnd        DateTime       @map("period_end") @db.Timestamptz(6)
+  commissionPct    Decimal        @map("commission_pct") @db.Decimal(6, 2)
+  salesTotal       Decimal        @map("sales_total") @db.Decimal(18, 2)
+  commissionAmount Decimal        @map("commission_amount") @db.Decimal(18, 2)
+  paymentMethod    PaymentMethod  @map("payment_method")
+  reference        String?        @db.VarChar(120)
+  notes            String?        @db.Text
+  createdByUserId  String         @map("created_by_user_id") @db.Uuid
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  customer  Customer? @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  seller    Seller    @relation(fields: [sellerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  createdBy User      @relation("SalesOrderCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  seller    Seller       @relation(fields: [sellerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  createdBy User         @relation("SellerPayoutCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  orders    SalesOrder[]
+
+  @@index([sellerId, periodStart, periodEnd])
+  @@index([periodType, createdAt])
+  @@index([createdByUserId])
+  @@map("seller_payouts")
+}
+
+model SalesOrder {
+  id                     String                 @id @default(uuid(7)) @db.Uuid
+  code                   String                 @unique @db.VarChar(30)
+  customerId             String?                @map("customer_id") @db.Uuid
+  sellerId               String                 @map("seller_id") @db.Uuid
+  warehouseId            String                 @map("warehouse_id") @db.Uuid
+  createdByUserId        String                 @map("created_by_user_id") @db.Uuid
+  status                 OrderStatus            @default(DRAFT)
+  paymentStatus          PaymentStatus          @default(UNPAID) @map("payment_status")
+  sellerCommissionStatus SellerCommissionStatus @default(PENDING) @map("seller_commission_status")
+  sellerCommissionPct    Decimal?               @map("seller_commission_pct") @db.Decimal(6, 2)
+  sellerCommissionAmount Decimal?               @map("seller_commission_amount") @db.Decimal(18, 2)
+  sellerPaidAt           DateTime?              @map("seller_paid_at") @db.Timestamptz(6)
+  sellerPayoutId         String?                @map("seller_payout_id") @db.Uuid
+  orderDate              DateTime               @default(now()) @map("order_date") @db.Timestamptz(6)
+  confirmedAt            DateTime?              @map("confirmed_at") @db.Timestamptz(6)
+  cancelledAt            DateTime?              @map("cancelled_at") @db.Timestamptz(6)
+  subtotal               Decimal                @db.Decimal(18, 2)
+  tax                    Decimal                @default(0) @db.Decimal(18, 2)
+  total                  Decimal                @db.Decimal(18, 2)
+  paidAmount             Decimal                @default(0) @map("paid_amount") @db.Decimal(18, 2)
+  balanceDue             Decimal                @default(0) @map("balance_due") @db.Decimal(18, 2)
+  notes                  String?                @db.Text
+  cancellationReason     String?                @map("cancellation_reason") @db.Text
+  createdAt              DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  customer     Customer?     @relation(fields: [customerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  seller       Seller        @relation(fields: [sellerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  warehouse    Warehouse     @relation(fields: [warehouseId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  createdBy    User          @relation("SalesOrderCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  sellerPayout SellerPayout? @relation(fields: [sellerPayoutId], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
   items     SalesOrderItem[]
   movements InventoryMovement[]
+  payments  SalesOrderPayment[]
 
   @@index([customerId])
   @@index([sellerId, orderDate])
+  @@index([sellerId, status, sellerCommissionStatus])
+  @@index([sellerPayoutId])
   @@index([warehouseId, orderDate])
   @@index([createdByUserId])
   @@index([status, orderDate])
+  @@index([paymentStatus, balanceDue])
   @@index([confirmedAt])
   @@map("sales_orders")
 }
@@ -1104,4 +1170,25 @@ model SalesOrderItem {
   @@index([salesOrderId])
   @@index([variantId])
   @@map("sales_order_items")
+}
+
+model SalesOrderPayment {
+  id               String        @id @default(uuid(7)) @db.Uuid
+  salesOrderId     String        @map("sales_order_id") @db.Uuid
+  paymentMethod    PaymentMethod @map("payment_method")
+  amount           Decimal       @db.Decimal(18, 2)
+  amountReceived   Decimal       @map("amount_received") @db.Decimal(18, 2)
+  changeReturned   Decimal       @default(0) @map("change_returned") @db.Decimal(18, 2)
+  reference        String?       @db.VarChar(120)
+  notes            String?       @db.Text
+  receivedByUserId String?       @map("received_by_user_id") @db.Uuid
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  salesOrder SalesOrder @relation(fields: [salesOrderId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  receivedBy User?      @relation("SalesOrderPaymentReceivedBy", fields: [receivedByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([salesOrderId, createdAt])
+  @@index([paymentMethod])
+  @@index([receivedByUserId])
+  @@map("sales_order_payments")
 }

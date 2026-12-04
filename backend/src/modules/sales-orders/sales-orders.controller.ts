@@ -23,8 +23,10 @@ import { RequirePermissions } from '../../common/decorators/require-permissions.
 import { Idempotent } from '../../common/decorators/idempotent.decorator';
 import { requestMeta } from '../../common/utils/request-meta.util';
 import { CancelSalesOrderDto } from './dto/cancel-sales-order.dto';
+import { ConfirmSalesOrderDto } from './dto/confirm-sales-order.dto';
 import { CreateSalesOrderDto } from './dto/create-sales-order.dto';
 import { ReassignSalesOrderDto } from './dto/reassign-sales-order.dto';
+import { RegisterSalesPaymentDto } from './dto/register-sales-payment.dto';
 import { SalesOrderQueryDto } from './dto/sales-order-query.dto';
 import { UpdateSalesOrderDto } from './dto/update-sales-order.dto';
 import { SalesOrdersService } from './sales-orders.service';
@@ -55,6 +57,15 @@ export class SalesOrdersController {
   })
   getContext(@Req() req: AuthenticatedRequest) {
     return this.salesOrdersService.getContext(req.user);
+  }
+
+  @Get('receivables')
+  @RequirePermissions('sales.sale.read')
+  @ApiOperation({
+    summary: 'Consulta ventas confirmadas con saldo pendiente (cuentas por cobrar / deudores).',
+  })
+  getReceivables(@Req() req: AuthenticatedRequest) {
+    return this.salesOrdersService.getReceivables(req.user);
   }
 
   @Get('stock')
@@ -109,7 +120,9 @@ export class SalesOrdersController {
 
   @Post()
   @RequirePermissions('sales.sale.create')
-  @ApiOperation({ summary: 'Registrar una venta como borrador. No descuenta inventario.' })
+  @ApiOperation({
+    summary: 'Registrar una venta como borrador (opcionalmente creando un cliente nuevo). No descuenta inventario.',
+  })
   @ApiResponse({ status: 201, description: 'Venta creada en estado DRAFT.' })
   create(
     @Req() req: AuthenticatedRequest,
@@ -121,13 +134,31 @@ export class SalesOrdersController {
   @Post(':id/confirm')
   @RequirePermissions('sales.sale.authorize')
   @Idempotent('sales.order.confirm')
-  @ApiOperation({ summary: 'Confirmar venta y descontar inventario en una única transacción.' })
+  @ApiOperation({
+    summary: 'Confirmar venta, registrar pago total o a cuenta (Efectivo/QR) y descontar inventario.',
+  })
   @ApiResponse({ status: 200, description: 'Venta confirmada. Requiere header Idempotency-Key.' })
   confirm(
     @Req() req: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: ConfirmSalesOrderDto,
   ) {
-    return this.salesOrdersService.confirm(req.user, id, requestMeta(req));
+    return this.salesOrdersService.confirm(req.user, id, dto, requestMeta(req));
+  }
+
+  @Post(':id/payments')
+  @RequirePermissions('sales.sale.authorize')
+  @Idempotent('sales.order.payment')
+  @ApiOperation({
+    summary: 'Registrar un abono o pago completo sobre una venta confirmada con saldo pendiente.',
+  })
+  @ApiResponse({ status: 200, description: 'Abono registrado y saldo actualizado.' })
+  registerPayment(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: RegisterSalesPaymentDto,
+  ) {
+    return this.salesOrdersService.registerPayment(req.user, id, dto, requestMeta(req));
   }
 
   @Post(':id/cancel')

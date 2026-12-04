@@ -4,6 +4,7 @@ import {
   ArrayMinSize,
   ArrayUnique,
   IsArray,
+  IsEmail,
   IsNumber,
   IsOptional,
   IsString,
@@ -16,6 +17,12 @@ import {
 
 const trim = ({ value }: { value: unknown }): unknown =>
   typeof value === 'string' ? value.trim() : value;
+
+const emptyToUndefined = ({ value }: { value: unknown }): unknown => {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+};
 
 export class CreateSalesOrderItemDto {
   @ApiProperty({ format: 'uuid', description: 'ID de la variante del producto.' })
@@ -43,18 +50,103 @@ export class CreateSalesOrderItemDto {
   discountPct?: number;
 }
 
+export class CreateSalesOrderCustomerDto {
+  @ApiProperty({
+    example: 'Constructora Andina S.R.L.',
+    maxLength: 250,
+    description: 'Razón social o nombre completo del nuevo cliente.',
+  })
+  @Transform(trim)
+  @IsString()
+  @MaxLength(250)
+  legalName!: string;
+
+  @ApiPropertyOptional({
+    example: 'Constructora Andina',
+    maxLength: 250,
+    description: 'Nombre comercial (opcional).',
+  })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString()
+  @MaxLength(250)
+  tradeName?: string;
+
+  @ApiPropertyOptional({
+    example: '1020304019',
+    maxLength: 50,
+    description: 'NIT o documento de identificación tributaria (opcional).',
+  })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString()
+  @MaxLength(50)
+  taxId?: string;
+
+  @ApiPropertyOptional({
+    example: 'compras@constructora.bo',
+    maxLength: 180,
+    description: 'Correo electrónico de contacto (opcional).',
+  })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsEmail()
+  @MaxLength(180)
+  email?: string;
+
+  @ApiPropertyOptional({
+    example: '+591 70000000',
+    maxLength: 60,
+    description: 'Teléfono de contacto (opcional).',
+  })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString()
+  @MaxLength(60)
+  phone?: string;
+
+  @ApiPropertyOptional({
+    example: 'Av. Cristo Redentor Km 4',
+    maxLength: 500,
+    description: 'Dirección del cliente (opcional).',
+  })
+  @IsOptional()
+  @Transform(emptyToUndefined)
+  @IsString()
+  @MaxLength(500)
+  address?: string;
+}
+
 export class CreateSalesOrderDto {
-  @ApiPropertyOptional({ format: 'uuid', description: 'Cliente. Puede omitirse para una venta sin cliente registrado.' })
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'ID de un cliente existente. Puede omitirse si se envía newCustomer o si la venta no tiene cliente.',
+  })
   @IsOptional()
   @IsUUID()
   customerId?: string | null;
 
-  @ApiPropertyOptional({ format: 'uuid', description: 'Vendedor. Si se omite, se utiliza el vendedor asociado al usuario autenticado.' })
+  @ApiPropertyOptional({
+    type: CreateSalesOrderCustomerDto,
+    description: 'Datos para registrar un nuevo cliente en el mismo flujo de venta si aún no está registrado.',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CreateSalesOrderCustomerDto)
+  newCustomer?: CreateSalesOrderCustomerDto | null;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Vendedor. Si se omite, se utiliza el vendedor asociado al usuario autenticado.',
+  })
   @IsOptional()
   @IsUUID()
   sellerId?: string;
 
-  @ApiProperty({ format: 'uuid', description: 'Almacén operativo de la sucursal donde se registra la venta.' })
+  @ApiProperty({
+    format: 'uuid',
+    description: 'Almacén operativo de la sucursal donde se registra la venta.',
+  })
   @IsUUID()
   warehouseId!: string;
 

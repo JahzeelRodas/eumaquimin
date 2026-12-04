@@ -3,6 +3,8 @@ import {
   InventoryMovementStatus,
   InventoryMovementType,
   OrderStatus,
+  PaymentMethod,
+  PaymentStatus,
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
@@ -20,7 +22,12 @@ import {
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { allowedBranchIds } from '../../common/utils/branch-scope.util';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
-import { CreateSalesOrderDto } from './dto/create-sales-order.dto';
+import { ConfirmSalesOrderDto } from './dto/confirm-sales-order.dto';
+import {
+  CreateSalesOrderCustomerDto,
+  CreateSalesOrderDto,
+} from './dto/create-sales-order.dto';
+import { RegisterSalesPaymentDto } from './dto/register-sales-payment.dto';
 import { UpdateSalesOrderDto } from './dto/update-sales-order.dto';
 import { SalesOrderQueryDto } from './dto/sales-order-query.dto';
 import { CancelSalesOrderDto } from './dto/cancel-sales-order.dto';
@@ -28,7 +35,15 @@ import { ReassignSalesOrderDto } from './dto/reassign-sales-order.dto';
 
 const salesOrderInclude = {
   customer: {
-    select: { id: true, legalName: true, tradeName: true, taxId: true, status: true },
+    select: {
+      id: true,
+      legalName: true,
+      tradeName: true,
+      taxId: true,
+      phone: true,
+      email: true,
+      status: true,
+    },
   },
   seller: {
     select: {
@@ -60,6 +75,20 @@ const salesOrderInclude = {
   },
   movements: {
     select: { id: true, code: true, type: true, status: true, variantId: true, quantity: true, confirmedAt: true },
+  },
+  payments: {
+    orderBy: { createdAt: 'asc' as const },
+    select: {
+      id: true,
+      paymentMethod: true,
+      amount: true,
+      amountReceived: true,
+      changeReturned: true,
+      reference: true,
+      notes: true,
+      createdAt: true,
+      receivedBy: { select: { id: true, firstName: true, lastName: true } },
+    },
   },
 } satisfies Prisma.SalesOrderInclude;
 
@@ -161,6 +190,65 @@ export class SalesOrdersService {
     return customer;
   }
 
+  private async createCustomerInTransaction(
+    input: CreateSalesOrderCustomerDto,
+    transaction: Prisma.TransactionClient,
+  ) {
+    const legalName = input.legalName.trim();
+    if (!legalName) {
+      throw new BusinessRuleError('SALES_CUSTOMER_NAME_REQUIRED', 'La razón social o nombre del cliente es obligatorio.');
+    }
+
+    const taxId = input.taxId?.trim() || null;
+    if (taxId) {
+      const existingByTaxId = await transaction.customer.findFirst({
+        where: { taxId, deletedAt: null },
+        select: { id: true, legalName: true, status: true },
+      });
+      if (existingByTaxId) {
+        if (existingByTaxId.status !== 'ACTIVE') {
+          throw new BusinessRuleError(
+            'SALES_CUSTOMER_INACTIVE_TAX_ID',
+            `Ya existe un cliente inactivo con el NIT/documento "${taxId}" (${existingByTaxId.legalName}).`,
+          );
+        }
+        throw new ConflictError(
+          'SALES_CUSTOMER_DUPLICATE_TAX_ID',
+          `Ya existe un cliente registrado con el NIT/documento "${taxId}" (${existingByTaxId.legalName}). Selecciónelo desde la lista.`,
+        );
+      }
+    }
+
+    return transaction.customer.create({
+      data: {
+        legalName,
+        tradeName: input.tradeName?.trim() || null,
+        taxId,
+        email: input.email?.trim() || null,
+        phone: input.phone?.trim() || null,
+        address: input.address?.trim() || null,
+        status: 'ACTIVE',
+      },
+      select: { id: true, legalName: true, tradeName: true, taxId: true },
+    });
+  }
+
+  private async resolveCustomerForOrder(
+    dto: Pick<CreateSalesOrderDto, 'customerId' | 'newCustomer'>,
+    transaction: Prisma.TransactionClient,
+  ): Promise<{
+    customerId: string | null;
+    createdCustomer: { id: string; legalName: string; tradeName: string | null; taxId: string | null } | null;
+  }> {
+    if (dto.newCustomer) {
+      const createdCustomer = await this.createCustomerInTransaction(dto.newCustomer, transaction);
+      return { customerId: createdCustomer.id, createdCustomer };
+    }
+
+    const customer = await this.validateCustomer(dto.customerId, transaction);
+    return { customerId: customer?.id ?? null, createdCustomer: null };
+  }
+
   private async validateVariants(
     items: Array<{ variantId: string }>,
     transaction: Prisma.TransactionClient = this.prisma,
@@ -238,13 +326,73 @@ export class SalesOrdersService {
     return { items: decimalItems, subtotal, tax: new Prisma.Decimal(0), total: subtotal };
   }
 
+  private computePaymentTotals(
+    orderTotal: Prisma.Decimal,
+    currentPaidAmount: Prisma.Decimal,
+    paymentMethod: PaymentMethod,
+    rawAmount: number,
+    rawAmountReceived?: number,
+  ) {
+    const remainingBalance = orderTotal.minus(currentPaidAmount).toDecimalPlaces(2);
+    if (remainingBalance.lessThanOrEqualTo(0)) {
+      throw new BusinessRuleError('SALES_ALREADY_PAID', 'Esta venta ya no tiene saldo pendiente.');
+    }
+
+    const amount = new Prisma.Decimal(rawAmount).toDecimalPlaces(2);
+    if (amount.lessThanOrEqualTo(0)) {
+      throw new BusinessRuleError('SALES_PAYMENT_INVALID', 'El monto del pago debe ser mayor a cero.');
+    }
+    if (amount.greaterThan(remainingBalance)) {
+      throw new BusinessRuleError(
+        'SALES_PAYMENT_EXCEEDS_BALANCE',
+        `El pago (${amount.toFixed(2)}) no puede superar el saldo pendiente (${remainingBalance.toFixed(2)}).`,
+      );
+    }
+
+    let amountReceived: Prisma.Decimal;
+    let changeReturned: Prisma.Decimal;
+
+    if (paymentMethod === PaymentMethod.CASH) {
+      const receivedValue =
+        rawAmountReceived !== undefined && !Number.isNaN(rawAmountReceived)
+          ? rawAmountReceived
+          : amount.toNumber();
+      amountReceived = new Prisma.Decimal(receivedValue).toDecimalPlaces(2);
+      if (amountReceived.lessThan(amount)) {
+        throw new BusinessRuleError(
+          'SALES_PAYMENT_INSUFFICIENT',
+          `El efectivo recibido (${amountReceived.toFixed(2)}) es menor al monto a pagar (${amount.toFixed(2)}).`,
+        );
+      }
+      changeReturned = amountReceived.minus(amount).toDecimalPlaces(2);
+    } else {
+      amountReceived = amount;
+      changeReturned = new Prisma.Decimal(0).toDecimalPlaces(2);
+    }
+
+    const nextPaidAmount = currentPaidAmount.plus(amount).toDecimalPlaces(2);
+    const rawBalanceDue = orderTotal.minus(nextPaidAmount).toDecimalPlaces(2);
+    const nextBalanceDue = rawBalanceDue.lessThan(0) ? new Prisma.Decimal(0) : rawBalanceDue;
+    const paymentStatus =
+      nextBalanceDue.lessThanOrEqualTo(0)
+        ? PaymentStatus.PAID
+        : nextPaidAmount.greaterThan(0)
+          ? PaymentStatus.PARTIAL
+          : PaymentStatus.UNPAID;
+
+    return {
+      amount,
+      amountReceived,
+      changeReturned,
+      nextPaidAmount,
+      nextBalanceDue,
+      paymentStatus,
+    };
+  }
+
   private async generateSalesOrderCode(
     transaction: Prisma.TransactionClient,
   ): Promise<string> {
-    // Bloqueo transaccional para evitar códigos duplicados
-    // cuando dos vendedores registran ventas simultáneamente.
-    // La expresión IS NULL devuelve un booleano compatible con Prisma,
-    // en lugar del valor void de pg_advisory_xact_lock.
     await transaction.$queryRaw<Array<{ locked: boolean }>>`
       SELECT
         pg_advisory_xact_lock(
@@ -483,6 +631,45 @@ export class SalesOrdersService {
     };
   }
 
+  async getReceivables(user: AuthenticatedUser) {
+    const branchIds = allowedBranchIds(user);
+    if (!user.isSuperAdmin && (!branchIds || branchIds.length === 0)) {
+      return {
+        data: [],
+        summary: { totalPending: '0.00', ordersCount: 0, debtorsCount: 0 },
+      };
+    }
+
+    const orders = await this.prisma.salesOrder.findMany({
+      where: {
+        status: OrderStatus.CONFIRMED,
+        balanceDue: { gt: 0 },
+        ...(!user.isSuperAdmin ? { warehouse: { branchId: { in: branchIds ?? [] } } } : {}),
+        ...(!this.canManageOtherSellers(user) ? { seller: { userId: user.id } } : {}),
+      },
+      include: salesOrderInclude,
+      orderBy: { orderDate: 'desc' },
+    });
+
+    const totalPending = orders.reduce(
+      (sum, row) => sum.plus(row.balanceDue),
+      new Prisma.Decimal(0),
+    );
+
+    const uniqueCustomerIds = new Set(
+      orders.map((row) => row.customerId).filter((id): id is string => Boolean(id)),
+    );
+
+    return {
+      data: orders,
+      summary: {
+        totalPending: totalPending.toDecimalPlaces(2).toFixed(2),
+        ordersCount: orders.length,
+        debtorsCount: uniqueCustomerIds.size,
+      },
+    };
+  }
+
   async findAll(user: AuthenticatedUser, query: SalesOrderQueryDto): Promise<PaginatedResult<SalesOrderWithRelations>> {
     const branchIds = allowedBranchIds(user);
     if (!user.isSuperAdmin && (!branchIds || branchIds.length === 0)) {
@@ -535,24 +722,31 @@ export class SalesOrdersService {
     const seller = await this.resolveSeller(user, dto.sellerId);
     const sellerBranchIds = seller.branches.map((branch) => branch.branchId);
     await this.validateWarehouse(user, dto.warehouseId, sellerBranchIds);
-    await this.validateCustomer(dto.customerId);
+    if (!dto.newCustomer) {
+      await this.validateCustomer(dto.customerId);
+    }
     const variants = await this.validateVariants(dto.items);
     this.assertMinimumSalePrices(dto.items, variants);
     const totals = this.calculateItems(dto.items);
 
-    const created = await this.prisma.$transaction(async (tx) => {
+    const { order: created, createdCustomer } = await this.prisma.$transaction(async (tx) => {
+      const { customerId, createdCustomer: newCustomerRecord } =
+        await this.resolveCustomerForOrder(dto, tx);
       const code = await this.generateSalesOrderCode(tx);
-      return tx.salesOrder.create({
+      const order = await tx.salesOrder.create({
         data: {
           code,
-          customerId: dto.customerId ?? null,
+          customerId,
           sellerId: seller.id,
           warehouseId: dto.warehouseId,
           createdByUserId: user.id,
           status: OrderStatus.DRAFT,
+          paymentStatus: PaymentStatus.UNPAID,
           subtotal: totals.subtotal,
           tax: totals.tax,
           total: totals.total,
+          paidAmount: new Prisma.Decimal(0),
+          balanceDue: totals.total,
           notes: dto.notes ?? null,
           items: {
             create: totals.items.map((item) => ({
@@ -566,14 +760,40 @@ export class SalesOrdersService {
         },
         include: salesOrderInclude,
       });
+
+      return { order, createdCustomer: newCustomerRecord };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+
+    if (createdCustomer) {
+      await this.audit.record({
+        actorUserId: user.id,
+        action: 'CUSTOMER_CREATED',
+        entityType: 'customer',
+        entityId: createdCustomer.id,
+        afterData: {
+          legalName: createdCustomer.legalName,
+          tradeName: createdCustomer.tradeName,
+          taxId: createdCustomer.taxId,
+          source: 'salesOrder',
+          salesOrderId: created.id,
+        },
+        ...meta,
+      });
+    }
 
     await this.audit.record({
       actorUserId: user.id,
       action: 'SALES_ORDER_CREATED',
       entityType: 'salesOrder',
       entityId: created.id,
-      afterData: { code: created.code, status: created.status, total: created.total.toString(), sellerId: created.sellerId, warehouseId: created.warehouseId },
+      afterData: {
+        code: created.code,
+        status: created.status,
+        total: created.total.toString(),
+        sellerId: created.sellerId,
+        warehouseId: created.warehouseId,
+        customerId: created.customerId,
+      },
       ...meta,
     });
     return created;
@@ -613,6 +833,8 @@ export class SalesOrdersService {
             subtotal: totals.subtotal,
             tax: totals.tax,
             total: totals.total,
+            paidAmount: new Prisma.Decimal(0),
+            balanceDue: totals.total,
             items: { create: totals.items.map((item) => ({
               variantId: item.variantId,
               quantity: item.quantity,
@@ -638,11 +860,31 @@ export class SalesOrdersService {
     return updated;
   }
 
-  async confirm(user: AuthenticatedUser, id: string, meta: RequestMeta) {
+  async confirm(
+    user: AuthenticatedUser,
+    id: string,
+    dto: ConfirmSalesOrderDto,
+    meta: RequestMeta,
+  ) {
+    let paymentSummary: {
+      paymentMethod: PaymentMethod;
+      total: string;
+      amountPaid: string;
+      amountReceived: string;
+      changeReturned: string;
+      balanceDue: string;
+      paymentStatus: PaymentStatus;
+      paymentReference: string | null;
+    } | null = null;
+
     const result = await this.prisma.$transaction(async (tx) => {
       const order = await tx.salesOrder.findUnique({
         where: { id },
-        include: { items: { orderBy: { createdAt: 'asc' } }, warehouse: true, seller: { include: { branches: true } } },
+        include: {
+          items: { orderBy: { createdAt: 'asc' } },
+          warehouse: true,
+          seller: { include: { branches: true } },
+        },
       });
       if (!order) throw new NotFoundError('SALES_ORDER_NOT_FOUND', 'La venta solicitada no existe.');
       if (!order.warehouse.branchId) throw new BusinessRuleError('SALES_WAREHOUSE_WITHOUT_BRANCH', 'El almacén no pertenece a una sucursal.');
@@ -651,7 +893,6 @@ export class SalesOrdersService {
         throw new ForbiddenError('SALES_SELLER_SCOPE_DENIED', 'No puede confirmar ventas de otro vendedor.');
       }
       if (order.status === OrderStatus.CONFIRMED) {
-        // Una segunda clave nunca vuelve a descontar stock; primero se verifica el alcance del usuario.
         return tx.salesOrder.findUnique({ where: { id }, include: salesOrderInclude });
       }
       if (order.status !== OrderStatus.DRAFT) {
@@ -662,7 +903,50 @@ export class SalesOrdersService {
       }
       if (!order.items.length) throw new BusinessRuleError('SALES_ORDER_EMPTY', 'No se puede confirmar una venta sin detalles.');
 
-      const movementRows: Array<{ variantId: string; quantity: Prisma.Decimal; previousBalance: Prisma.Decimal; newBalance: Prisma.Decimal; itemId: string }> = [];
+      const orderTotal = new Prisma.Decimal(order.total).toDecimalPlaces(2);
+      const currentPaid = new Prisma.Decimal(order.paidAmount).toDecimalPlaces(2);
+      const paymentMethod = dto.paymentMethod as PaymentMethod;
+      const paymentReference = dto.paymentReference?.trim() || null;
+
+      const amountToApply =
+        dto.amount !== undefined && !Number.isNaN(dto.amount)
+          ? dto.amount
+          : orderTotal.minus(currentPaid).toNumber();
+
+      const calc = this.computePaymentTotals(
+        orderTotal,
+        currentPaid,
+        paymentMethod,
+        amountToApply,
+        dto.amountReceived,
+      );
+
+      if (calc.nextBalanceDue.greaterThan(0) && !order.customerId) {
+        throw new BusinessRuleError(
+          'SALES_CREDIT_CUSTOMER_REQUIRED',
+          'Para dejar un pago a cuenta con saldo pendiente debe asociar un cliente a la venta.',
+        );
+      }
+
+      paymentSummary = {
+        paymentMethod,
+        total: orderTotal.toFixed(2),
+        amountPaid: calc.amount.toFixed(2),
+        amountReceived: calc.amountReceived.toFixed(2),
+        changeReturned: calc.changeReturned.toFixed(2),
+        balanceDue: calc.nextBalanceDue.toFixed(2),
+        paymentStatus: calc.paymentStatus,
+        paymentReference,
+      };
+
+      const movementRows: Array<{
+        variantId: string;
+        quantity: Prisma.Decimal;
+        previousBalance: Prisma.Decimal;
+        newBalance: Prisma.Decimal;
+        itemId: string;
+      }> = [];
+
       for (const item of order.items) {
         const stock = await tx.warehouseStock.findUnique({
           where: { warehouseId_variantId: { warehouseId: order.warehouseId, variantId: item.variantId } },
@@ -672,9 +956,11 @@ export class SalesOrdersService {
         }
         const available = stock.quantity.minus(stock.reservedQuantity);
         if (available.lessThan(item.quantity)) {
-          throw new BusinessRuleError('SALES_INSUFFICIENT_STOCK', `Stock insuficiente para la variante ${item.variantId}. Disponible: ${available.toString()}, solicitado: ${item.quantity.toString()}.`);
+          throw new BusinessRuleError(
+            'SALES_INSUFFICIENT_STOCK',
+            `Stock insuficiente para la variante ${item.variantId}. Disponible: ${available.toString()}, solicitado: ${item.quantity.toString()}.`,
+          );
         }
-        // Compare-and-swap: solo descuenta si quantity y reservedQuantity siguen iguales a la lectura.
         const changed = await tx.warehouseStock.updateMany({
           where: { id: stock.id, quantity: stock.quantity, reservedQuantity: stock.reservedQuantity },
           data: { quantity: { decrement: item.quantity } },
@@ -715,10 +1001,30 @@ export class SalesOrdersService {
         });
       }
 
+      await tx.salesOrderPayment.create({
+        data: {
+          salesOrderId: order.id,
+          paymentMethod,
+          amount: calc.amount,
+          amountReceived: calc.amountReceived,
+          changeReturned: calc.changeReturned,
+          reference: paymentReference,
+          notes: dto.notes?.trim() || (calc.nextBalanceDue.greaterThan(0) ? 'Pago inicial a cuenta' : 'Pago completo al confirmar'),
+          receivedByUserId: user.id,
+        },
+      });
+
       await tx.salesOrder.update({
         where: { id },
-        data: { status: OrderStatus.CONFIRMED, confirmedAt: new Date() },
+        data: {
+          status: OrderStatus.CONFIRMED,
+          paymentStatus: calc.paymentStatus,
+          paidAmount: calc.nextPaidAmount,
+          balanceDue: calc.nextBalanceDue,
+          confirmedAt: new Date(),
+        },
       });
+
       return tx.salesOrder.findUnique({ where: { id }, include: salesOrderInclude });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
@@ -728,11 +1034,119 @@ export class SalesOrdersService {
         action: 'SALES_ORDER_CONFIRMED',
         entityType: 'salesOrder',
         entityId: id,
-        afterData: { code: result.code, status: result.status, total: result.total.toString(), movementIds: result.movements.map((movement) => movement.id) },
+        afterData: {
+          code: result.code,
+          status: result.status,
+          paymentStatus: result.paymentStatus,
+          total: result.total.toString(),
+          paidAmount: result.paidAmount.toString(),
+          balanceDue: result.balanceDue.toString(),
+          payment: paymentSummary,
+          movementIds: result.movements.map((movement) => movement.id),
+        },
         ...meta,
       });
     }
     return result;
+  }
+
+  async registerPayment(
+    user: AuthenticatedUser,
+    orderId: string,
+    dto: RegisterSalesPaymentDto,
+    meta: RequestMeta,
+  ) {
+    let paymentSummary: {
+      paymentMethod: PaymentMethod;
+      amountPaid: string;
+      amountReceived: string;
+      changeReturned: string;
+      paidAmount: string;
+      balanceDue: string;
+      paymentStatus: PaymentStatus;
+      reference: string | null;
+    } | null = null;
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const order = await tx.salesOrder.findUnique({
+        where: { id: orderId },
+        include: { warehouse: true, seller: true },
+      });
+      if (!order) throw new NotFoundError('SALES_ORDER_NOT_FOUND', 'La venta solicitada no existe.');
+      if (!order.warehouse.branchId) {
+        throw new BusinessRuleError('SALES_WAREHOUSE_WITHOUT_BRANCH', 'El almacén no pertenece a una sucursal.');
+      }
+      this.assertBranchAccess(user, order.warehouse.branchId);
+      if (!this.canManageOtherSellers(user) && order.seller.userId !== user.id) {
+        throw new ForbiddenError('SALES_SELLER_SCOPE_DENIED', 'No puede registrar abonos de ventas de otro vendedor.');
+      }
+      if (order.status !== OrderStatus.CONFIRMED) {
+        throw new BusinessRuleError('SALES_ORDER_NOT_CONFIRMED', 'Solo se pueden registrar abonos en ventas confirmadas.');
+      }
+
+      const paymentMethod = dto.paymentMethod as PaymentMethod;
+      const reference = dto.reference?.trim() || null;
+
+      const calc = this.computePaymentTotals(
+        new Prisma.Decimal(order.total),
+        new Prisma.Decimal(order.paidAmount),
+        paymentMethod,
+        dto.amount,
+        dto.amountReceived,
+      );
+
+      paymentSummary = {
+        paymentMethod,
+        amountPaid: calc.amount.toFixed(2),
+        amountReceived: calc.amountReceived.toFixed(2),
+        changeReturned: calc.changeReturned.toFixed(2),
+        paidAmount: calc.nextPaidAmount.toFixed(2),
+        balanceDue: calc.nextBalanceDue.toFixed(2),
+        paymentStatus: calc.paymentStatus,
+        reference,
+      };
+
+      await tx.salesOrderPayment.create({
+        data: {
+          salesOrderId: order.id,
+          paymentMethod,
+          amount: calc.amount,
+          amountReceived: calc.amountReceived,
+          changeReturned: calc.changeReturned,
+          reference,
+          notes: dto.notes?.trim() || (calc.nextBalanceDue.lessThanOrEqualTo(0) ? 'Saldo cancelado por completo' : 'Abono a cuenta'),
+          receivedByUserId: user.id,
+        },
+      });
+
+      return tx.salesOrder.update({
+        where: { id: order.id },
+        data: {
+          paidAmount: calc.nextPaidAmount,
+          balanceDue: calc.nextBalanceDue,
+          paymentStatus: calc.paymentStatus,
+        },
+        include: salesOrderInclude,
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+
+    await this.audit.record({
+      actorUserId: user.id,
+      action: 'SALES_ORDER_PAYMENT_REGISTERED',
+      entityType: 'salesOrder',
+      entityId: orderId,
+      afterData: {
+        code: updated.code,
+        total: updated.total.toString(),
+        paidAmount: updated.paidAmount.toString(),
+        balanceDue: updated.balanceDue.toString(),
+        paymentStatus: updated.paymentStatus,
+        payment: paymentSummary,
+      },
+      ...meta,
+    });
+
+    return updated;
   }
 
   async cancel(user: AuthenticatedUser, id: string, dto: CancelSalesOrderDto, meta: RequestMeta) {

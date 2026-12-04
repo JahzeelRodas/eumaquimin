@@ -33,6 +33,7 @@ import { PartnersModule } from './modules/partners/partners.module';
 import { ProductsModule } from './modules/products/products.module';
 import { RolesModule } from './modules/roles/roles.module';
 import { SalesOrdersModule } from './modules/sales-orders/sales-orders.module';
+import { SellerPayoutsModule } from './modules/seller-payouts/seller-payouts.module';
 import { SellersModule } from './modules/sellers/sellers.module';
 import { SuppliersModule } from './modules/suppliers/suppliers.module';
 import { UsersModule } from './modules/users/users.module';
@@ -76,6 +77,7 @@ import { WarehousesModule } from './modules/warehouses/warehouses.module';
     ProductsModule,
     InventoryModule,
     SellersModule,
+    SellerPayoutsModule,
     SalesOrdersModule,
     CustomersModule,
     SuppliersModule,
