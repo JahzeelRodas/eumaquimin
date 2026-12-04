@@ -1,4 +1,3 @@
-
 import {
   KeyRound,
   LayoutDashboard,
@@ -16,6 +15,7 @@ import {
   Ruler,
   ShoppingCart,
   Tags,
+  Wallet,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -134,6 +134,13 @@ export const NAVIGATION_GROUPS: NavigationGroup[] = [
         permission: 'sellers.seller.read',
         description: 'Gestión de perfiles de vendedores',
       },
+      {
+        href: '/dashboard/payouts',
+        label: 'Pago a vendedores',
+        icon: Wallet,
+        permission: 'sales.sale.authorize',
+        description: 'Liquidación de comisiones por jornada, semana o mes',
+      },
     ],
   },
   {
@@ -206,6 +213,7 @@ export const BREADCRUMB_LABELS: Record<string, string> = {
   warehouses: 'Almacenes',
   employees: 'Empleados',
   sellers: 'Vendedores',
+  payouts: 'Pago a vendedores',
   customers: 'Clientes',
   suppliers: 'Proveedores',
   partners: 'Socios',

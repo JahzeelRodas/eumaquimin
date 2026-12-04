@@ -16,6 +16,7 @@ import {
   Search,
   ShoppingCart,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -114,6 +115,24 @@ interface PaginatedCustomers {
   data: Customer[];
   meta: { page: number; pageSize: number; total: number; totalPages: number };
 }
+
+interface NewCustomerFormState {
+  legalName: string;
+  tradeName: string;
+  taxId: string;
+  phone: string;
+  email: string;
+  address: string;
+}
+
+const EMPTY_NEW_CUSTOMER: NewCustomerFormState = {
+  legalName: '',
+  tradeName: '',
+  taxId: '',
+  phone: '',
+  email: '',
+  address: '',
+};
 
 interface RawStockRow {
   id?: string;
@@ -498,6 +517,8 @@ export function SellerSalesPage({
   const [sellerId, setSellerId] = useState('');
   const [sellers, setSellers] = useState<SalesOrderSeller[]>([]);
   const [customerId, setCustomerId] = useState('');
+  const [isCreatingCustomer, setIsCreatingCustomer] = useState(false);
+  const [newCustomer, setNewCustomer] = useState<NewCustomerFormState>(EMPTY_NEW_CUSTOMER);
   const [notes, setNotes] = useState('');
 
   const [search, setSearch] = useState('');
@@ -605,20 +626,21 @@ export function SellerSalesPage({
     void loadProducts();
   }, [loadProducts]);
 
-  useEffect(() => {
+  const loadCustomers = useCallback(async () => {
     if (!canReadCustomers) return;
-    let cancelled = false;
-    apiFetch<PaginatedCustomers>('/customers?status=ACTIVE&page=1&pageSize=100')
-      .then((result) => {
-        if (!cancelled) setCustomers(result.data);
-      })
-      .catch(() => {
-        if (!cancelled) setCustomers([]);
-      });
-    return () => {
-      cancelled = true;
-    };
+    try {
+      const result = await apiFetch<PaginatedCustomers>(
+        '/customers?status=ACTIVE&page=1&pageSize=100',
+      );
+      setCustomers(result.data);
+    } catch {
+      setCustomers([]);
+    }
   }, [canReadCustomers]);
+
+  useEffect(() => {
+    void loadCustomers();
+  }, [loadCustomers]);
 
   const loadWarehouseStock = useCallback(
     async (targetWarehouseId: string, signal?: { cancelled: boolean }) => {
@@ -944,6 +966,18 @@ export function SellerSalesPage({
     setCart((current) => current.filter((item) => item.variantId !== variantId));
   }
 
+  function toggleNewCustomerMode(): void {
+    setIsCreatingCustomer((prev) => {
+      const next = !prev;
+      if (next) {
+        setCustomerId('');
+      } else {
+        setNewCustomer(EMPTY_NEW_CUSTOMER);
+      }
+      return next;
+    });
+  }
+
   async function submitSale(): Promise<void> {
     if (adminMode && !sellerId) {
       toast.error('Seleccione el vendedor.');
@@ -957,6 +991,41 @@ export function SellerSalesPage({
       toast.error('Agregue al menos un producto.');
       return;
     }
+
+    let newCustomerPayload: {
+      legalName: string;
+      tradeName?: string;
+      taxId?: string;
+      phone?: string;
+      email?: string;
+      address?: string;
+    } | null = null;
+
+    if (isCreatingCustomer) {
+      const legalName = newCustomer.legalName.trim();
+      if (!legalName) {
+        toast.error('Ingrese la razón social o nombre del nuevo cliente.');
+        return;
+      }
+      const email = newCustomer.email.trim();
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        toast.error('Ingrese un correo electrónico válido para el cliente.');
+        return;
+      }
+      newCustomerPayload = {
+        legalName,
+        ...(newCustomer.tradeName.trim()
+          ? { tradeName: newCustomer.tradeName.trim() }
+          : {}),
+        ...(newCustomer.taxId.trim() ? { taxId: newCustomer.taxId.trim() } : {}),
+        ...(newCustomer.phone.trim() ? { phone: newCustomer.phone.trim() } : {}),
+        ...(email ? { email } : {}),
+        ...(newCustomer.address.trim()
+          ? { address: newCustomer.address.trim() }
+          : {}),
+      };
+    }
+
     const invalid = cart.find(
       (item) =>
         !Number.isFinite(Number(item.unitPrice)) || Number(item.unitPrice) < 0,
@@ -999,7 +1068,9 @@ export function SellerSalesPage({
         body: {
           ...(adminMode && sellerId ? { sellerId } : {}),
           warehouseId,
-          customerId: customerId || null,
+          ...(newCustomerPayload
+            ? { newCustomer: newCustomerPayload }
+            : { customerId: customerId || null }),
           notes: notes.trim() || null,
           items: cart.map((item) => ({
             variantId: item.variantId,
@@ -1010,16 +1081,21 @@ export function SellerSalesPage({
         },
       });
       toast.success(
-        adminMode
-          ? 'Venta registrada como borrador. Puedes confirmarla desde Administrar ventas.'
-          : 'Venta registrada como borrador. Un administrador debe confirmarla.',
+        newCustomerPayload
+          ? 'Cliente registrado y venta guardada como borrador.'
+          : adminMode
+            ? 'Venta registrada como borrador. Puedes confirmarla desde Administrar ventas.'
+            : 'Venta registrada como borrador. Un administrador debe confirmarla.',
       );
       setCart([]);
       setNotes('');
       setCustomerId('');
+      setIsCreatingCustomer(false);
+      setNewCustomer(EMPTY_NEW_CUSTOMER);
       setSalesPage(1);
       await Promise.all([
         loadContext(),
+        loadCustomers(),
         loadWarehouseStock(warehouseId),
         loadSales(1),
       ]);
@@ -1081,6 +1157,7 @@ export function SellerSalesPage({
                 void Promise.all([
                   loadContext(),
                   loadProducts(),
+                  loadCustomers(),
                   loadWarehouseStock(warehouseId),
                   loadSales(1),
                 ]);
@@ -1429,9 +1506,148 @@ export function SellerSalesPage({
                 </select>
               </div>
 
-              {canReadCustomers ? (
-                <div className="space-y-1.5">
-                  <Label htmlFor="sale-customer">Cliente (opcional)</Label>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor={isCreatingCustomer ? 'new-customer-legal-name' : 'sale-customer'}>
+                    {isCreatingCustomer ? 'Nuevo cliente' : 'Cliente (opcional)'}
+                  </Label>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs text-primary"
+                    onClick={toggleNewCustomerMode}
+                  >
+                    {isCreatingCustomer ? (
+                      <>
+                        <X className="size-3.5" aria-hidden />
+                        Usar existente
+                      </>
+                    ) : (
+                      <>
+                        <UserPlus className="size-3.5" aria-hidden />
+                        Registrar nuevo
+                      </>
+                    )}
+                  </Button>
+                </div>
+
+                {isCreatingCustomer ? (
+                  <div className="space-y-2.5 rounded-xl border border-border bg-muted/20 p-3">
+                    <div className="space-y-1">
+                      <Label htmlFor="new-customer-legal-name" className="text-xs">
+                        Razón social o nombre *
+                      </Label>
+                      <Input
+                        id="new-customer-legal-name"
+                        value={newCustomer.legalName}
+                        onChange={(event) =>
+                          setNewCustomer((prev) => ({
+                            ...prev,
+                            legalName: event.target.value,
+                          }))
+                        }
+                        placeholder="Ej. Constructora Andina S.R.L."
+                        className="h-9"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="new-customer-tax-id" className="text-xs">
+                          NIT / CI
+                        </Label>
+                        <Input
+                          id="new-customer-tax-id"
+                          value={newCustomer.taxId}
+                          onChange={(event) =>
+                            setNewCustomer((prev) => ({
+                              ...prev,
+                              taxId: event.target.value,
+                            }))
+                          }
+                          placeholder="Opcional"
+                          className="h-9"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label htmlFor="new-customer-phone" className="text-xs">
+                          Teléfono
+                        </Label>
+                        <Input
+                          id="new-customer-phone"
+                          value={newCustomer.phone}
+                          onChange={(event) =>
+                            setNewCustomer((prev) => ({
+                              ...prev,
+                              phone: event.target.value,
+                            }))
+                          }
+                          placeholder="Opcional"
+                          className="h-9"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <Label htmlFor="new-customer-trade-name" className="text-xs">
+                          Nombre comercial
+                        </Label>
+                        <Input
+                          id="new-customer-trade-name"
+                          value={newCustomer.tradeName}
+                          onChange={(event) =>
+                            setNewCustomer((prev) => ({
+                              ...prev,
+                              tradeName: event.target.value,
+                            }))
+                          }
+                          placeholder="Opcional"
+                          className="h-9"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label htmlFor="new-customer-email" className="text-xs">
+                          Correo
+                        </Label>
+                        <Input
+                          id="new-customer-email"
+                          type="email"
+                          value={newCustomer.email}
+                          onChange={(event) =>
+                            setNewCustomer((prev) => ({
+                              ...prev,
+                              email: event.target.value,
+                            }))
+                          }
+                          placeholder="Opcional"
+                          className="h-9"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <Label htmlFor="new-customer-address" className="text-xs">
+                        Dirección
+                      </Label>
+                      <Input
+                        id="new-customer-address"
+                        value={newCustomer.address}
+                        onChange={(event) =>
+                          setNewCustomer((prev) => ({
+                            ...prev,
+                            address: event.target.value,
+                          }))
+                        }
+                        placeholder="Opcional"
+                        className="h-9"
+                      />
+                    </div>
+                  </div>
+                ) : canReadCustomers ? (
                   <select
                     id="sale-customer"
                     value={customerId}
@@ -1445,8 +1661,13 @@ export function SellerSalesPage({
                       </option>
                     ))}
                   </select>
-                </div>
-              ) : null}
+                ) : (
+                  <p className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+                    Sin acceso a la lista de clientes. Use &ldquo;Registrar nuevo&rdquo; para
+                    asociar uno en esta venta.
+                  </p>
+                )}
+              </div>
 
               {cart.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-border px-3 py-7 text-center text-sm text-muted-foreground">

@@ -37,8 +37,12 @@ export function Brand({ collapsed = false }: { collapsed?: boolean }): React.JSX
   );
 }
 
-export function Sidebar({ collapsed = false, onNavigate, mobile = false }: SidebarProps): React.JSX.Element {
-  const pathname = usePathname();
+export function Sidebar({
+  collapsed = false,
+  onNavigate,
+  mobile = false,
+}: SidebarProps): React.JSX.Element {
+  const pathname = usePathname() ?? '';
   const { user } = useAuth();
   const { can } = usePermissions();
 
@@ -82,10 +86,13 @@ export function Sidebar({ collapsed = false, onNavigate, mobile = false }: Sideb
             )}
             <ul className="space-y-1">
               {group.items.map((item) => {
+                const isSalesRoot = item.href === '/dashboard/sales';
                 const active =
                   item.href === '/dashboard'
                     ? pathname === '/dashboard'
-                    : pathname.startsWith(item.href);
+                    : isSalesRoot
+                      ? pathname === '/dashboard/sales'
+                      : pathname === item.href || pathname.startsWith(`${item.href}/`);
                 const Icon = item.icon;
                 const link = (
                   <Link
@@ -126,7 +133,12 @@ export function Sidebar({ collapsed = false, onNavigate, mobile = false }: Sideb
       </nav>
 
       <div className={cn('border-t border-sidebar-border p-4', collapsed && !mobile && 'px-2')}>
-        <div className={cn('flex items-center gap-2 text-xs text-sidebar-muted', collapsed && !mobile && 'justify-center')}>
+        <div
+          className={cn(
+            'flex items-center gap-2 text-xs text-sidebar-muted',
+            collapsed && !mobile && 'justify-center',
+          )}
+        >
           <Building2 className="size-4 shrink-0" aria-hidden />
           {!collapsed || mobile ? (
             <span className="truncate">
