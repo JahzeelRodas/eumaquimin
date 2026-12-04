@@ -116,13 +116,23 @@ interface SellerPayoutsPageProps {
   apiBaseUrl?: string;
 }
 
+function normalizeApiV1(base: string): string {
+  const clean = base.trim().replace(/\/+$/, '');
+  if (!clean) return '/api/v1';
+  if (clean.endsWith('/api/v1')) return clean;
+  if (clean.endsWith('/api')) return `${clean}/v1`;
+  return `${clean}/api/v1`;
+}
+
 function resolveApiV1Base(): string {
-  const raw =
-    process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') ||
-    'http://localhost:3001/api/v1';
-  if (raw.endsWith('/api/v1')) return raw;
-  if (raw.endsWith('/api')) return `${raw}/v1`;
-  return `${raw}/api/v1`;
+  const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (configured) {
+    return normalizeApiV1(configured);
+  }
+  if (typeof window !== 'undefined') {
+    return '/api/v1';
+  }
+  return 'http://localhost:3001/api/v1';
 }
 
 const DEFAULT_API_BASE = resolveApiV1Base();
@@ -218,6 +228,11 @@ function todayDateInputValue(): string {
 export function SellerPayoutsPage({
   apiBaseUrl = DEFAULT_API_BASE,
 }: SellerPayoutsPageProps) {
+  const effectiveApiBase = useMemo(
+    () => normalizeApiV1(apiBaseUrl || DEFAULT_API_BASE),
+    [apiBaseUrl],
+  );
+
   const [sellers, setSellers] = useState<SellerOption[]>([]);
   const [selectedSellerId, setSelectedSellerId] = useState<string>('');
   const [sellerSearch, setSellerSearch] = useState<string>('');
@@ -256,7 +271,7 @@ export function SellerPayoutsPage({
       if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
         let csrfToken = findCsrfToken();
         if (!csrfToken) {
-          await fetch(`${apiBaseUrl}/auth/me`, {
+          await fetch(`${effectiveApiBase}/auth/me`, {
             method: 'GET',
             credentials: 'include',
           }).catch(() => null);
@@ -267,7 +282,7 @@ export function SellerPayoutsPage({
         }
       }
 
-      const response = await fetch(`${apiBaseUrl}${path}`, {
+      const response = await fetch(`${effectiveApiBase}${path}`, {
         ...init,
         headers,
         credentials: 'include',
@@ -283,7 +298,7 @@ export function SellerPayoutsPage({
       }
       return data as T;
     },
-    [apiBaseUrl],
+    [effectiveApiBase],
   );
 
   const loadSellers = useCallback(async () => {
