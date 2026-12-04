@@ -125,6 +125,12 @@ function getOrderFinancials(order: SalesOrderWithPayments) {
   return { total, paid, balance, status };
 }
 
+function getCustomerPhone(customer: SalesOrder['customer'] | null | undefined): string | null {
+  if (!customer) return null;
+  const raw = (customer as { phone?: string | null }).phone;
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+}
+
 function OrderStatusBadge({ status }: { status: SalesOrderStatus }): React.JSX.Element {
   return <Badge variant={STATUS_VARIANTS[status]}>{STATUS_LABELS[status]}</Badge>;
 }
@@ -182,7 +188,7 @@ export function AdminSalesPage(): React.JSX.Element {
   const [detail, setDetail] = useState<SalesOrderWithPayments | null>(null);
   const [receiptOrder, setReceiptOrder] = useState<SaleOrderReceiptData | null>(null);
   const [paymentOrderTarget, setPaymentOrderTarget] =
-    useState<SaleOrderWithPayments | null>(null);
+    useState<SalesOrderWithPayments | null>(null);
 
   const [confirmTarget, setConfirmTarget] = useState<SalesOrderWithPayments | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
@@ -228,7 +234,7 @@ export function AdminSalesPage(): React.JSX.Element {
         ? Math.max(0, Number((orderTotal - validApplied).toFixed(2)))
         : orderTotal;
 
-    const missingCustomerForCredit = isPartial && !confirmTarget?.customerId;
+    const missingCustomerForCredit = isPartial && !confirmTarget?.customer?.id;
 
     const received = Number.parseFloat(amountReceivedInput);
     const validReceived =
@@ -871,6 +877,7 @@ export function AdminSalesPage(): React.JSX.Element {
                 <TableBody>
                   {filteredReceivables.map((order) => {
                     const fin = getOrderFinancials(order);
+                    const customerPhone = getCustomerPhone(order.customer);
                     return (
                       <TableRow key={order.id}>
                         <TableCell className="font-medium">{order.code}</TableCell>
@@ -880,9 +887,9 @@ export function AdminSalesPage(): React.JSX.Element {
                               ? order.customer.tradeName || order.customer.legalName
                               : 'Sin cliente'}
                           </div>
-                          {order.customer?.phone ? (
+                          {customerPhone ? (
                             <span className="text-xs text-muted-foreground">
-                              {order.customer.phone}
+                              {customerPhone}
                             </span>
                           ) : null}
                         </TableCell>
