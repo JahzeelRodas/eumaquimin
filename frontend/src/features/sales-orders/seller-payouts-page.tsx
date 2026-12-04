@@ -256,7 +256,6 @@ export function SellerPayoutsPage({
       if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
         let csrfToken = findCsrfToken();
         if (!csrfToken) {
-          // Intentar refrescar/obtener cookie desde auth/me o refresh si aún no está presente
           await fetch(`${apiBaseUrl}/auth/me`, {
             method: 'GET',
             credentials: 'include',
@@ -296,8 +295,11 @@ export function SellerPayoutsPage({
       const list = Array.isArray(res) ? res : res?.data ?? [];
       setSellers(list);
       if (!selectedSellerId && list.length > 0) {
-        const firstActive = list.find((s) => s.isActive) ?? list[0];
-        setSelectedSellerId(firstActive.id);
+        const firstActive: SellerOption | undefined =
+          list.find((s) => s.isActive) ?? list[0];
+        if (firstActive) {
+          setSelectedSellerId(firstActive.id);
+        }
       }
     } catch (err) {
       setErrorMsg(
