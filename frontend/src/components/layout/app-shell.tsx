@@ -36,15 +36,26 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
   const router = useRouter();
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
+  const redirectedToLoginRef = React.useRef(false);
 
   React.useEffect(() => {
     setCollapsed(window.localStorage.getItem(COLLAPSE_KEY) === 'true');
   }, []);
 
   React.useEffect(() => {
-    if (status !== 'anonymous') return;
-    const next = pathname && pathname !== '/dashboard' ? `?next=${encodeURIComponent(pathname)}` : '';
-    router.replace(`/login${next}`);
+    if (status === 'authenticated' || status === 'loading') {
+      redirectedToLoginRef.current = false;
+      return;
+    }
+
+    if (status !== 'anonymous' || redirectedToLoginRef.current) return;
+    redirectedToLoginRef.current = true;
+
+    const safeNext =
+      pathname && pathname.startsWith('/dashboard') && pathname !== '/dashboard'
+        ? `?next=${encodeURIComponent(pathname)}`
+        : '';
+    router.replace(`/login${safeNext}`);
   }, [status, pathname, router]);
 
   React.useEffect(() => {
@@ -55,7 +66,7 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
   }, [user, pathname, router]);
 
   React.useEffect(() => {
-    if (!isSellerOnly(user) || user?.mustChangePassword) return;
+    if (!isSellerOnly(user) || user?.mustChangePassword || !pathname) return;
     const allowed =
       pathname === '/dashboard/sales' ||
       pathname.startsWith('/dashboard/sales/') ||

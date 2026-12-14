@@ -35,3 +35,9 @@ export interface PaginatedInventoryStock {
     totalPages: number;
   };
 }
+
+export interface LowStockSummary {
+  threshold: number;
+  count: number;
+  items: InventoryStock[];
+}

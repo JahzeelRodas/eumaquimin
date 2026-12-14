@@ -122,7 +122,12 @@ function getOrderFinancials(order: SalesOrderWithPayments) {
         ? 'PAID'
         : 'PARTIAL');
 
-  return { total, paid, balance, status };
+  const discount = (order.items ?? []).reduce(
+    (sum, item) => sum + (Number(item.discountAmount) || 0),
+    0,
+  );
+
+  return { total, paid, balance, status, discount };
 }
 
 function getCustomerPhone(customer: SalesOrder['customer'] | null | undefined): string | null {
@@ -686,7 +691,12 @@ export function AdminSalesPage(): React.JSX.Element {
                           </div>
                         </TableCell>
                         <TableCell className="text-right font-medium">
-                          {formatCurrency(fin.total)}
+                          <span className="block">{formatCurrency(fin.total)}</span>
+                          {fin.discount > 0.009 ? (
+                            <span className="block text-xs font-normal text-amber-700 dark:text-amber-400">
+                              Descuento: {formatCurrency(fin.discount)}
+                            </span>
+                          ) : null}
                         </TableCell>
                         <TableCell className="text-right text-emerald-700 dark:text-emerald-400">
                           {order.status === 'CONFIRMED' ? formatCurrency(fin.paid) : '—'}
@@ -1002,7 +1012,11 @@ export function AdminSalesPage(): React.JSX.Element {
                         <TableCell className="text-right">
                           {formatCurrency(Number(item.unitPrice))}
                         </TableCell>
-                        <TableCell className="text-right">{item.discountPct}%</TableCell>
+                        <TableCell className="text-right">
+                          {Number(item.discountAmount) > 0
+                            ? formatCurrency(Number(item.discountAmount))
+                            : '—'}
+                        </TableCell>
                         <TableCell className="text-right">
                           {formatCurrency(Number(item.total))}
                         </TableCell>

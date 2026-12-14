@@ -68,7 +68,7 @@ type ProductVariant = {
   unitOfMeasureId: string;
   unitOfMeasure?: CatalogReference;
   purchasePrice?: string | null;
-  profitMarginPct?: string | null;
+  profitAmount?: string | null;
   salePrice?: string | null;
   minSalePrice?: string | null;
   isDefault: boolean;
@@ -88,7 +88,7 @@ type Product = {
   branchId?: string | null;
   warehouseId?: string | null;
   purchasePrice?: string | null;
-  profitMarginPct?: string | null;
+  profitAmount?: string | null;
   salePrice?: string | null;
   minSalePrice?: string | null;
   category?: CatalogReference | null;
@@ -129,7 +129,7 @@ type ProductForm = {
   hasVariants: boolean;
   initialStock: string;
   purchasePrice: string;
-  profitMarginPct: string;
+  profitAmount: string;
   minSalePrice: string;
   barcode: string;
   isActive: boolean;
@@ -151,7 +151,7 @@ type VariantForm = {
   presentation: string;
   unitOfMeasureId: string;
   purchasePrice: string;
-  profitMarginPct: string;
+  profitAmount: string;
   minSalePrice: string;
   isDefault: boolean;
   showAdvanced: boolean;
@@ -189,7 +189,7 @@ const EMPTY_PRODUCT_FORM: ProductForm = {
   initialStock: '',
   imageUrl: '',
   purchasePrice: '',
-  profitMarginPct: '',
+  profitAmount: '',
   minSalePrice: '',
   barcode: '',
   isActive: true,
@@ -209,7 +209,7 @@ const EMPTY_VARIANT_FORM: VariantForm = {
   presentation: '',
   unitOfMeasureId: '',
   purchasePrice: '',
-  profitMarginPct: '',
+  profitAmount: '',
   minSalePrice: '',
   isDefault: false,
   showAdvanced: false,
@@ -277,23 +277,22 @@ const ATTRIBUTE_LABELS: Record<string, string> = {
 
 function computeSalePrice(
   purchasePrice: string,
-  profitMarginPct: string,
+  profitAmount: string,
 ): string {
   const purchase = Number(purchasePrice);
-  const margin =
-    profitMarginPct.trim() === '' ? 0 : Number(profitMarginPct);
+  const profit = profitAmount.trim() === '' ? 0 : Number(profitAmount);
 
   if (
     purchasePrice.trim() === '' ||
     !Number.isFinite(purchase) ||
     purchase < 0 ||
-    !Number.isFinite(margin) ||
-    margin < 0
+    !Number.isFinite(profit) ||
+    profit < 0
   ) {
     return '';
   }
 
-  return (purchase * (1 + margin / 100)).toFixed(2);
+  return (Math.round((purchase + profit) * 100) / 100).toFixed(2);
 }
 
 function optionalNumber(value: string): number | undefined {
@@ -1039,11 +1038,11 @@ export default function ProductsPage() {
 
   const productSalePricePreview = computeSalePrice(
     productForm.purchasePrice,
-    productForm.profitMarginPct,
+    productForm.profitAmount,
   );
   const variantSalePricePreview = computeSalePrice(
     variantForm.purchasePrice,
-    variantForm.profitMarginPct,
+    variantForm.profitAmount,
   );
   const selectedSizeSystem =
     SIZE_SYSTEMS.find(
@@ -1190,7 +1189,7 @@ export default function ProductsPage() {
       initialStock: '',
       imageUrl: product.imageUrl ?? '',
       purchasePrice: hasVariants ? '' : (product.purchasePrice ?? ''),
-      profitMarginPct: hasVariants ? '' : (product.profitMarginPct ?? ''),
+      profitAmount: hasVariants ? '' : (product.profitAmount ?? ''),
       minSalePrice: hasVariants ? '' : (product.minSalePrice ?? ''),
       barcode: '',
       isActive: product.isActive,
@@ -1290,7 +1289,7 @@ export default function ProductsPage() {
   }
 
   function changeProductPriceField(
-    field: 'purchasePrice' | 'profitMarginPct' | 'minSalePrice',
+    field: 'purchasePrice' | 'profitAmount' | 'minSalePrice',
     value: string,
   ) {
     setProductForm((form) => {
@@ -1299,13 +1298,13 @@ export default function ProductsPage() {
       if (field !== 'minSalePrice') {
         const previousSale = computeSalePrice(
           form.purchasePrice,
-          form.profitMarginPct,
+          form.profitAmount,
         );
 
         if (!form.minSalePrice || form.minSalePrice === previousSale) {
           next.minSalePrice = computeSalePrice(
             next.purchasePrice,
-            next.profitMarginPct,
+            next.profitAmount,
           );
         }
       }
@@ -1421,9 +1420,11 @@ export default function ProductsPage() {
     const purchasePrice = usesVariantPrices
       ? undefined
       : optionalNumber(productForm.purchasePrice);
-    const profitMarginPct = usesVariantPrices
+    const profitAmount = usesVariantPrices
       ? undefined
-      : optionalNumber(productForm.profitMarginPct);
+      : productForm.profitAmount.trim() === ''
+        ? 0
+        : Number(productForm.profitAmount);
     const minSalePrice = usesVariantPrices
       ? undefined
       : optionalNumber(productForm.minSalePrice);
@@ -1431,7 +1432,7 @@ export default function ProductsPage() {
       ? ''
       : computeSalePrice(
           productForm.purchasePrice,
-          productForm.profitMarginPct,
+          productForm.profitAmount,
         );
 
     const parsedInitialStock = optionalNumber(productForm.initialStock);
@@ -1448,7 +1449,8 @@ export default function ProductsPage() {
     if (
       !usesVariantPrices &&
       purchasePrice === undefined &&
-      (profitMarginPct !== undefined || minSalePrice !== undefined)
+      ((profitAmount !== undefined && profitAmount > 0) ||
+        minSalePrice !== undefined)
     ) {
       setError('Ingresa el precio de compra para calcular el precio de venta.');
       return;
@@ -1456,10 +1458,10 @@ export default function ProductsPage() {
 
     if (
       !usesVariantPrices &&
-      profitMarginPct !== undefined &&
-      (profitMarginPct < 0 || profitMarginPct > 1000)
+      profitAmount !== undefined &&
+      (!Number.isFinite(profitAmount) || profitAmount < 0)
     ) {
-      setError('El porcentaje de ganancia debe estar entre 0 y 1000.');
+      setError('La ganancia debe ser un número mayor o igual a cero.');
       return;
     }
 
@@ -1489,7 +1491,7 @@ export default function ProductsPage() {
       ? {}
       : {
           ...(purchasePrice === undefined ? {} : { purchasePrice }),
-          ...(profitMarginPct === undefined ? {} : { profitMarginPct }),
+          ...(profitAmount === undefined ? {} : { profitAmount }),
           ...(minSalePrice === undefined ? {} : { minSalePrice }),
         };
 
@@ -1689,7 +1691,7 @@ export default function ProductsPage() {
       unitOfMeasureId:
         selectedProduct.unitOfMeasureId || activeUnits[0]?.id || '',
       purchasePrice: selectedProduct.purchasePrice ?? '',
-      profitMarginPct: selectedProduct.profitMarginPct ?? '',
+      profitAmount: selectedProduct.profitAmount ?? '',
       minSalePrice: selectedProduct.minSalePrice ?? '',
     });
     setDetailError('');
@@ -1739,7 +1741,7 @@ export default function ProductsPage() {
   }
 
   function changeVariantPriceField(
-    field: 'purchasePrice' | 'profitMarginPct' | 'minSalePrice',
+    field: 'purchasePrice' | 'profitAmount' | 'minSalePrice',
     value: string,
   ) {
     setVariantForm((form) => {
@@ -1748,13 +1750,13 @@ export default function ProductsPage() {
       if (field !== 'minSalePrice') {
         const previousSale = computeSalePrice(
           form.purchasePrice,
-          form.profitMarginPct,
+          form.profitAmount,
         );
 
         if (!form.minSalePrice || form.minSalePrice === previousSale) {
           next.minSalePrice = computeSalePrice(
             next.purchasePrice,
-            next.profitMarginPct,
+            next.profitAmount,
           );
         }
       }
@@ -1802,16 +1804,19 @@ export default function ProductsPage() {
     }
 
     const purchasePrice = optionalNumber(variantForm.purchasePrice);
-    const profitMarginPct = optionalNumber(variantForm.profitMarginPct);
+    const profitAmount =
+      variantForm.profitAmount.trim() === ''
+        ? 0
+        : Number(variantForm.profitAmount);
     const minSalePrice = optionalNumber(variantForm.minSalePrice);
     const calculatedSalePrice = computeSalePrice(
       variantForm.purchasePrice,
-      variantForm.profitMarginPct,
+      variantForm.profitAmount,
     );
 
     if (
       purchasePrice === undefined &&
-      (profitMarginPct !== undefined || minSalePrice !== undefined)
+      (profitAmount > 0 || minSalePrice !== undefined)
     ) {
       setDetailError(
         'Ingresa el precio de compra para calcular o validar precios de la variante.',
@@ -1819,11 +1824,8 @@ export default function ProductsPage() {
       return;
     }
 
-    if (
-      profitMarginPct !== undefined &&
-      (profitMarginPct < 0 || profitMarginPct > 1000)
-    ) {
-      setDetailError('El porcentaje de ganancia debe estar entre 0 y 1000.');
+    if (!Number.isFinite(profitAmount) || profitAmount < 0) {
+      setDetailError('La ganancia debe ser un número mayor o igual a cero.');
       return;
     }
 
@@ -1840,7 +1842,7 @@ export default function ProductsPage() {
 
     const pricePayload = {
       ...(purchasePrice === undefined ? {} : { purchasePrice }),
-      ...(profitMarginPct === undefined ? {} : { profitMarginPct }),
+      profitAmount,
       ...(minSalePrice === undefined ? {} : { minSalePrice }),
     };
 
@@ -2536,7 +2538,7 @@ export default function ProductsPage() {
                       hasVariants: nextHasVariants,
                       initialStock: nextHasVariants ? '' : form.initialStock,
                       purchasePrice: nextHasVariants ? '' : form.purchasePrice,
-                      profitMarginPct: nextHasVariants ? '' : form.profitMarginPct,
+                      profitAmount: nextHasVariants ? '' : form.profitAmount,
                       minSalePrice: nextHasVariants ? '' : form.minSalePrice,
                     }));
                   }}
@@ -2595,7 +2597,7 @@ export default function ProductsPage() {
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                   {productForm.hasVariants
                     ? 'Los precios de compra, ganancia y venta se configurarán directamente en cada variante del producto.'
-                    : 'El precio de venta se calcula automáticamente con el porcentaje de ganancia. Si el producto no tiene variantes y eliges un almacén, se cargará automáticamente en inventario (en 0 si no indicas stock inicial).'}
+                    : 'El precio de venta se calcula automáticamente sumando la ganancia en bolivianos (Bs). Si el producto no tiene variantes y eliges un almacén, se cargará automáticamente en inventario (en 0 si no indicas stock inicial).'}
                 </p>
               </div>
 
@@ -2622,20 +2624,19 @@ export default function ProductsPage() {
                       />
                     </Field>
 
-                    <Field label="% de ganancia">
+                    <Field label="Ganancia (Bs)">
                       <input
                         type="number"
                         min={0}
-                        max={1000}
                         step="0.01"
-                        value={productForm.profitMarginPct}
+                        value={productForm.profitAmount}
                         onChange={(event) =>
                           changeProductPriceField(
-                            'profitMarginPct',
+                            'profitAmount',
                             event.target.value,
                           )
                         }
-                        placeholder="Ej. 30"
+                        placeholder="Ej. 1.50"
                         className={inputClass}
                       />
                     </Field>
@@ -2644,7 +2645,11 @@ export default function ProductsPage() {
                       <input
                         readOnly
                         disabled
-                        value={productSalePricePreview || '—'}
+                        value={
+                          productSalePricePreview
+                            ? formatCurrency(Number(productSalePricePreview))
+                            : '—'
+                        }
                         className={inputClass}
                       />
                     </Field>
@@ -2716,9 +2721,8 @@ export default function ProductsPage() {
 
               {!productForm.hasVariants && (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Fórmula: precio de compra × (1 + % de ganancia / 100). Si
-                  dejas vacío el precio mínimo, se usará el precio de venta
-                  calculado.
+                  Fórmula: precio de compra + ganancia (Bs). Si dejas vacío el
+                  precio mínimo, se usará el precio de venta calculado.
                 </p>
               )}
             </section>
@@ -3109,9 +3113,7 @@ export default function ProductsPage() {
                   Ganancia
                 </p>
                 <p className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {selectedProduct.profitMarginPct
-                    ? `${Number(selectedProduct.profitMarginPct).toFixed(2)} %`
-                    : '—'}
+                  {formatOptionalCurrency(selectedProduct.profitAmount)}
                 </p>
               </div>
               <div>
@@ -3267,9 +3269,7 @@ export default function ProductsPage() {
                           Ganancia
                         </p>
                         <p className="mt-0.5 font-semibold text-slate-900 dark:text-slate-100">
-                          {variant.profitMarginPct
-                            ? `${Number(variant.profitMarginPct).toFixed(2)} %`
-                            : '—'}
+                          {formatOptionalCurrency(variant.profitAmount)}
                         </p>
                       </div>
                       <div>
@@ -3642,20 +3642,19 @@ export default function ProductsPage() {
                   />
                 </Field>
 
-                <Field label="% de ganancia">
+                <Field label="Ganancia (Bs)">
                   <input
                     type="number"
                     min={0}
-                    max={1000}
                     step="0.01"
-                    value={variantForm.profitMarginPct}
+                    value={variantForm.profitAmount}
                     onChange={(event) =>
                       changeVariantPriceField(
-                        'profitMarginPct',
+                        'profitAmount',
                         event.target.value,
                       )
                     }
-                    placeholder="Ej. 30"
+                    placeholder="Ej. 1.50"
                     className={inputClass}
                   />
                 </Field>
@@ -3664,7 +3663,11 @@ export default function ProductsPage() {
                   <input
                     readOnly
                     disabled
-                    value={variantSalePricePreview || '—'}
+                    value={
+                      variantSalePricePreview
+                        ? formatCurrency(Number(variantSalePricePreview))
+                        : '—'
+                    }
                     className={inputClass}
                   />
                 </Field>

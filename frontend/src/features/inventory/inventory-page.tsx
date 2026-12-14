@@ -1,6 +1,6 @@
 'use client';
 
-import { Boxes, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, Boxes, RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -9,6 +9,8 @@ import { ErrorState } from '@/components/shared/error-state';
 import { ForbiddenState } from '@/components/shared/forbidden-state';
 import { PageSkeleton, TableSkeleton } from '@/components/shared/loading-state';
 import { PageHeader } from '@/components/shared/page-header';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -33,10 +35,12 @@ import { apiFetch, buildQuery, getErrorMessage } from '@/lib/api-client';
 import { formatDateTime } from '@/lib/format';
 import type {
   InventoryWarehouse,
+  LowStockSummary,
   PaginatedInventoryStock,
 } from '@/types/inventory';
 
 const PAGE_SIZE = 20;
+const LOW_STOCK_FALLBACK = 5;
 
 interface WarehousePage {
   data: InventoryWarehouse[];
@@ -79,6 +83,7 @@ export function InventoryPage(): React.JSX.Element {
   const [warehouseId, setWarehouseId] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
+  const [lowStock, setLowStock] = useState<LowStockSummary | null>(null);
 
   const [warehouses, setWarehouses] = useState<InventoryWarehouse[]>([]);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
@@ -123,6 +128,25 @@ export function InventoryPage(): React.JSX.Element {
   useEffect(() => {
     void loadStock(page);
   }, [loadStock, page]);
+
+  const loadLowStock = useCallback(async () => {
+    if (!canRead) return;
+    try {
+      const query = buildQuery({
+        warehouseId: warehouseId || undefined,
+      });
+      const result = await apiFetch<LowStockSummary>(
+        `/inventory/stock/low-stock${query}`,
+      );
+      setLowStock(result);
+    } catch {
+      setLowStock(null);
+    }
+  }, [canRead, warehouseId]);
+
+  useEffect(() => {
+    void loadLowStock();
+  }, [loadLowStock]);
 
   useEffect(() => {
     if (!canReadWarehouses) return;
@@ -213,7 +237,10 @@ export function InventoryPage(): React.JSX.Element {
           <Button
             type="button"
             variant="outline"
-            onClick={() => void loadStock(page)}
+            onClick={() => {
+              void loadStock(page);
+              void loadLowStock();
+            }}
             disabled={isLoading}
           >
             <RefreshCw className={isLoading ? 'animate-spin' : undefined} aria-hidden />
@@ -221,6 +248,40 @@ export function InventoryPage(): React.JSX.Element {
           </Button>
         }
       />
+
+      {lowStock && lowStock.count > 0 ? (
+        <Alert variant="warning">
+          <AlertTriangle aria-hidden />
+          <AlertTitle>
+            {lowStock.count} registro(s) con stock disponible menor a{' '}
+            {lowStock.threshold} unidades
+          </AlertTitle>
+          <AlertDescription>
+            <p>
+              Revisa estos productos para reponer existencias o ajustar el
+              inventario:
+            </p>
+            <ul className="mt-2 space-y-1">
+              {lowStock.items.slice(0, 5).map((item) => (
+                <li key={item.id} className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-foreground">
+                    {item.variant.product.name}
+                  </span>
+                  <span className="text-muted-foreground">
+                    · {item.variant.sku} · {item.warehouse.code}
+                  </span>
+                  <Badge variant="destructive">Disponible: {item.available}</Badge>
+                </li>
+              ))}
+            </ul>
+            {lowStock.count > 5 ? (
+              <p className="mt-2 text-xs">
+                y {lowStock.count - 5} registro(s) más.
+              </p>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-end">
         <div className="flex-1 space-y-1.5">

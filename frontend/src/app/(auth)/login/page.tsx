@@ -21,7 +21,9 @@ export default async function LoginPage({
       ? 'Su contraseña fue actualizada. Inicie sesión nuevamente.'
       : params.reset === '1'
         ? 'Contraseña restablecida correctamente. Inicie sesión con su nueva contraseña.'
-        : undefined;
+        : params.expired === '1'
+          ? 'Su sesión expiró. Inicie sesión nuevamente para continuar.'
+          : undefined;
 
   return <LoginForm nextPath={nextPath} notice={notice} />;
 }

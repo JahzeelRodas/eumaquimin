@@ -6,6 +6,14 @@ import type { AuthenticatedUser, LoginInput, ThemePreference } from '@/types/aut
 
 export type AuthStatus = 'loading' | 'authenticated' | 'anonymous' | 'error';
 
+const PUBLIC_AUTH_ROUTES = ['/login', '/forgot-password', '/reset-password'] as const;
+
+function isPublicAuthPath(pathname: string): boolean {
+  return PUBLIC_AUTH_ROUTES.some(
+    (route) => pathname === route || pathname.startsWith(`${route}/`),
+  );
+}
+
 interface AuthContextValue {
   user: AuthenticatedUser | null;
   status: AuthStatus;
@@ -61,6 +69,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
   }, []);
 
   React.useEffect(() => {
+    // En las pantallas públicas de autenticación no hay sesión que verificar:
+    // evitamos llamar a /auth/me (y su intento de refresh) para no generar
+    // 401 repetidos en la consola ni en el log del backend.
+    if (isPublicAuthPath(window.location.pathname)) {
+      setStatus((current) => (current === 'loading' ? 'anonymous' : current));
+      return;
+    }
+
     let cancelled = false;
     setStatus('loading');
     apiFetch<AuthenticatedUser>('/auth/me')
@@ -100,7 +116,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
 
   const logout = React.useCallback(async (): Promise<void> => {
     try {
-      await apiFetch('/auth/logout', { method: 'POST', skipAuthRefresh: true });
+      // Permitimos que apiFetch renueve el access token si ya expiró.
+      // Así el backend puede revocar la sesión y limpiar las cookies.
+      await apiFetch('/auth/logout', { method: 'POST' });
+    } catch (error) {
+      // Si la sesión ya era inválida, el logout local debe completarse igual.
+      if (!(error instanceof ApiError && error.status === 401)) {
+        throw error;
+      }
     } finally {
       setUser(null);
       setStatus('anonymous');
@@ -111,7 +134,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
     try {
       const result = await apiFetch<{ revoked: number }>('/auth/logout-all', {
         method: 'POST',
-        skipAuthRefresh: true,
       });
       setUser(null);
       setStatus('anonymous');

@@ -11,25 +11,22 @@ import { SellerSalesPage } from './seller-sales-page';
 
 type SalesView = 'manage' | 'create';
 
-/**
- * Un vendedor registra ventas en borrador; un administrador o gerente las
- * confirma. Los usuarios con ambos permisos (por ejemplo, ADMIN) pueden
- * alternar entre registrar ventas y administrarlas.
- */
 export function SalesPage(): React.JSX.Element {
   const { can } = usePermissions();
   const canCreate = can('sales.sale.create');
-  const canManage =
-    can('sales.sale.authorize') || can('sales.sale.cancel');
-  const isSellerView = canCreate && !canManage;
+  const canManageOtherSellers = can('sales.sale.authorize');
+  const canManageAny =
+    canManageOtherSellers || can('sales.sale.cancel');
 
   const [view, setView] = useState<SalesView>('manage');
 
-  if (isSellerView) {
+  // Vendedor puro: siempre entra directo a su POS sin selector de vendedor
+  if (canCreate && !canManageAny) {
     return <SellerSalesPage />;
   }
 
-  if (canCreate && canManage) {
+  // Admin / Gerente / Supervisor con gestión de otros vendedores
+  if (canCreate && canManageAny) {
     return (
       <div className="space-y-4">
         <div className="inline-flex rounded-lg border border-border bg-card p-1">
@@ -54,7 +51,7 @@ export function SalesPage(): React.JSX.Element {
         </div>
 
         {view === 'create' ? (
-          <SellerSalesPage adminMode />
+          <SellerSalesPage adminMode={canManageOtherSellers} />
         ) : (
           <AdminSalesPage />
         )}

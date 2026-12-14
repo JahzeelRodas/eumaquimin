@@ -7,6 +7,15 @@ const AUTH_ENDPOINTS_WITHOUT_REFRESH = [
   '/auth/reset-password',
 ];
 
+const AUTH_ENDPOINTS_WITHOUT_SESSION_REDIRECT = [
+  ...AUTH_ENDPOINTS_WITHOUT_REFRESH,
+  '/auth/logout',
+  '/auth/logout-all',
+];
+
+const PUBLIC_AUTH_PATHS = ['/login', '/forgot-password', '/reset-password'];
+let sessionExpiredRedirected = false;
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -56,6 +65,35 @@ function isMutation(method: string): boolean {
 
 function shouldSkipRefresh(path: string): boolean {
   return AUTH_ENDPOINTS_WITHOUT_REFRESH.some((endpoint) => path.startsWith(endpoint));
+}
+
+function shouldRedirectToLogin(path: string): boolean {
+  if (!isBrowser() || sessionExpiredRedirected) return false;
+  if (
+    AUTH_ENDPOINTS_WITHOUT_SESSION_REDIRECT.some((endpoint) =>
+      path.startsWith(endpoint),
+    )
+  ) {
+    return false;
+  }
+  return !PUBLIC_AUTH_PATHS.some(
+    (publicPath) =>
+      window.location.pathname === publicPath ||
+      window.location.pathname.startsWith(`${publicPath}/`),
+  );
+}
+
+function redirectToLoginForExpiredSession(path: string): void {
+  if (!shouldRedirectToLogin(path)) return;
+  sessionExpiredRedirected = true;
+
+  const current = `${window.location.pathname}${window.location.search}`;
+  const params = new URLSearchParams({ expired: '1' });
+  if (current.startsWith('/dashboard') && current !== '/dashboard') {
+    params.set('next', current);
+  }
+
+  window.location.replace(`/login?${params.toString()}`);
 }
 
 function prepareBody(body: unknown): { body: BodyInit | undefined; contentType?: string } {
@@ -148,18 +186,32 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
   try {
     return await execute<T>(path, options);
   } catch (error) {
-    const canRetry =
-      error instanceof ApiError &&
-      error.status === 401 &&
-      !options.skipAuthRefresh &&
-      !shouldSkipRefresh(path) &&
-      isBrowser();
+    const isUnauthorized =
+      error instanceof ApiError && error.status === 401 && isBrowser();
 
-    if (!canRetry) throw error;
+    if (!isUnauthorized) throw error;
+
+    // Las mutaciones suelen usar skipAuthRefresh para no repetir operaciones.
+    // Si aun así la sesión ya no es válida, enviamos al login.
+    if (options.skipAuthRefresh || shouldSkipRefresh(path)) {
+      redirectToLoginForExpiredSession(path);
+      throw error;
+    }
 
     const refreshed = await refreshAccessToken();
-    if (!refreshed) throw error;
-    return execute<T>(path, options);
+    if (!refreshed) {
+      redirectToLoginForExpiredSession(path);
+      throw error;
+    }
+
+    try {
+      return await execute<T>(path, options);
+    } catch (retryError) {
+      if (retryError instanceof ApiError && retryError.status === 401) {
+        redirectToLoginForExpiredSession(path);
+      }
+      throw retryError;
+    }
   }
 }
 

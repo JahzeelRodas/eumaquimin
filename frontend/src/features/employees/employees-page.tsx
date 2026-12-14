@@ -1204,6 +1204,9 @@ export function EmployeesPage() {
                     <p className="break-all rounded bg-muted p-2 font-mono text-sm font-semibold">
                       {credentials.temporaryPassword}
                     </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Formato: NombreApellido+dd/MM/yyyy
+                    </p>
                   </div>
                 </div>
               </div>

@@ -57,6 +57,7 @@ export interface SalesOrderItem {
   quantity: string;
   unitPrice: string;
   discountPct: string;
+  discountAmount: string;
   total: string;
   variant: SalesOrderVariant;
   movement?: {

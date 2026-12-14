@@ -40,7 +40,7 @@ export const NAVIGATION_GROUPS: NavigationGroup[] = [
         href: '/dashboard',
         label: 'Panel',
         icon: LayoutDashboard,
-        description: 'Resumen general del sistema',
+        description: 'Estadísticas de ventas, vendedores, clientes y productos',
       },
       {
         href: '/dashboard/auditoria',

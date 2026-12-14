@@ -3,6 +3,7 @@
 import NextImage from 'next/image';
 import {
   AlertTriangle,
+  Banknote,
   Barcode,
   Building2,
   Camera,
@@ -12,17 +13,28 @@ import {
   Maximize2,
   Minus,
   Plus,
+  Printer,
+  QrCode,
   RefreshCw,
   Search,
   ShoppingCart,
   Trash2,
   UserPlus,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { IScannerControls } from '@zxing/browser';
 import { toast } from 'sonner';
 
+import {
+  RegisterPaymentDialog,
+  type RegisterPaymentPayload,
+} from './register-payment-dialog';
+import {
+  SaleReceiptDialog,
+  type SaleOrderReceiptData,
+} from './sale-receipt-dialog';
 import { EmptyState } from '@/components/shared/empty-state';
 import { ErrorState } from '@/components/shared/error-state';
 import { ForbiddenState } from '@/components/shared/forbidden-state';
@@ -32,6 +44,14 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -47,12 +67,22 @@ import { apiFetch, buildQuery, getErrorMessage } from '@/lib/api-client';
 import { formatCurrency, formatDateTime } from '@/lib/format';
 import type {
   PaginatedSalesOrders,
+  SalesOrder,
   SalesOrderContext,
   SalesOrderSeller,
   SalesOrderStatus,
 } from '@/types/sales';
 
 const PAGE_SIZE = 10;
+
+type PaymentMethod = 'CASH' | 'QR';
+
+interface SellerSaleOrderItem extends SalesOrder {
+  paidAmount?: string | number;
+  balanceDue?: string | number;
+  paymentStatus?: 'UNPAID' | 'PARTIAL' | 'PAID';
+  payments?: SaleOrderReceiptData['payments'];
+}
 
 const STATUS_LABELS: Record<SalesOrderStatus, string> = {
   DRAFT: 'Borrador',
@@ -66,6 +96,30 @@ const STATUS_VARIANTS: Record<SalesOrderStatus, 'warning' | 'success' | 'destruc
   CANCELLED: 'destructive',
 };
 
+function newIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `sales-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function getSaleFinancials(sale: SellerSaleOrderItem) {
+  const total = Number(sale.total) || 0;
+  const paid =
+    sale.paidAmount !== undefined
+      ? Number(sale.paidAmount) || 0
+      : (sale.payments ?? []).reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const balance =
+    sale.balanceDue !== undefined
+      ? Math.max(0, Number(sale.balanceDue) || 0)
+      : Math.max(0, Number((total - paid).toFixed(2)));
+  const discount = (sale.items ?? []).reduce(
+    (sum, item) => sum + (Number(item.discountAmount) || 0),
+    0,
+  );
+  return { total, paid, balance, discount };
+}
+
 interface BarcodeReference {
   id?: string;
   barcode: string;
@@ -77,6 +131,14 @@ interface StockEntry {
   warehouseId?: string;
   available?: number | string | null;
   quantity?: number | string | null;
+  reservedQuantity?: number | string | null;
+  warehouse?: {
+    id: string;
+    code: string;
+    name: string;
+    branchId: string | null;
+    branch?: { id: string; code: string; name: string } | null;
+  } | null;
 }
 
 interface ProductVariant {
@@ -134,23 +196,6 @@ const EMPTY_NEW_CUSTOMER: NewCustomerFormState = {
   address: '',
 };
 
-interface RawStockRow {
-  id?: string;
-  warehouseId?: string;
-  variantId?: string;
-  productVariantId?: string;
-  available?: number | string | null;
-  quantity?: number | string | null;
-  variant?: {
-    id?: string;
-  } | null;
-}
-
-interface PaginatedInventoryStock {
-  data: RawStockRow[];
-  meta?: { page: number; pageSize: number; total: number; totalPages: number };
-}
-
 interface AvailabilityLocation {
   warehouseId: string;
   warehouseCode: string;
@@ -161,12 +206,6 @@ interface AvailabilityLocation {
   available: number;
 }
 
-interface VariantAvailabilityResponse {
-  variantId: string;
-  hasStockElsewhere: boolean;
-  locations: AvailabilityLocation[];
-}
-
 interface CartItem {
   variantId: string;
   productName: string;
@@ -174,31 +213,30 @@ interface CartItem {
   quantity: number;
   unitPrice: string;
   minSalePrice: string;
-  discountPct: string;
+  discountAmount: string;
   available: number;
 }
 
-interface BranchAvailabilityModalState {
-  productName: string;
-  variantName: string;
-  sku: string;
-  unitSymbol?: string;
-  locations: AvailabilityLocation[];
+function stockEntryAvailable(entry: StockEntry): number {
+  if (entry.available !== undefined && entry.available !== null) {
+    const parsed = Number(entry.available);
+    return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
+  }
+  const quantity = Number(entry.quantity ?? 0);
+  const reserved = Number(entry.reservedQuantity ?? 0);
+  if (!Number.isFinite(quantity)) return 0;
+  return Math.max(0, quantity - (Number.isFinite(reserved) ? reserved : 0));
 }
 
-function resolveStockVariantId(row: RawStockRow): string | null {
-  return row.variant?.id ?? row.variantId ?? row.productVariantId ?? null;
+function lineSubtotal(item: Pick<CartItem, 'quantity' | 'unitPrice'>): number {
+  const quantity = Number(item.quantity) || 0;
+  const price = Number(item.unitPrice) || 0;
+  return Math.max(0, quantity * price);
 }
 
-function resolveStockQuantity(row: RawStockRow): number {
-  const raw = row.available ?? row.quantity ?? 0;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function clampDiscount(value: number): number {
+function clampDiscountAmount(value: number, lineTotal: number): number {
   if (!Number.isFinite(value)) return 0;
-  return Math.min(Math.max(value, 0), 100);
+  return Math.min(Math.max(value, 0), Math.max(lineTotal, 0));
 }
 
 function SalesBarcodeScannerModal({
@@ -435,71 +473,6 @@ function ProductImageLightbox({
   );
 }
 
-function BranchAvailabilityModal({
-  modalData,
-  onClose,
-}: {
-  modalData: BranchAvailabilityModalState;
-  onClose: () => void;
-}) {
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Sucursales con stock de ${modalData.productName}`}
-        className="w-full max-w-md overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
-      >
-        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
-          <div className="min-w-0">
-            <h2 className="flex items-center gap-2 text-base font-semibold">
-              <Building2 className="size-4 text-primary" aria-hidden />
-              <span>Stock disponible en otras sucursales</span>
-            </h2>
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">
-              {modalData.productName} · {modalData.variantName} (SKU {modalData.sku})
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            onClick={onClose}
-            aria-label="Cerrar"
-          >
-            <X className="size-4" />
-          </Button>
-        </div>
-
-        <div className="space-y-2.5 p-5">
-          {modalData.locations.map((loc) => (
-            <div
-              key={loc.warehouseId}
-              className="flex items-center justify-between gap-3 rounded-xl border border-border bg-muted/20 px-3.5 py-2.5"
-            >
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold">{loc.branchName}</p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {loc.warehouseCode} · {loc.warehouseName}
-                </p>
-              </div>
-              <span className="shrink-0 text-sm font-bold text-emerald-700 dark:text-emerald-400">
-                {loc.available}
-                {modalData.unitSymbol ? ` ${modalData.unitSymbol}` : ''}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export function SellerSalesPage({
   adminMode = false,
 }: {
@@ -507,6 +480,7 @@ export function SellerSalesPage({
 } = {}): React.JSX.Element {
   const { can } = usePermissions();
   const canCreate = can('sales.sale.create');
+  const canPay = can('sales.sale.pay') || can('sales.sale.authorize');
   const canReadCustomers = can('customers.customer.read');
 
   const [context, setContext] = useState<SalesOrderContext | null>(null);
@@ -531,19 +505,11 @@ export function SellerSalesPage({
   const [isScanningLookup, setIsScanningLookup] = useState(false);
   const [lightboxProduct, setLightboxProduct] = useState<Product | null>(null);
 
-  const [otherLocationsByVariant, setOtherLocationsByVariant] = useState<
-    Record<string, AvailabilityLocation[]>
-  >({});
-  const [availabilityModalData, setAvailabilityModalData] =
-    useState<BranchAvailabilityModalState | null>(null);
-
-  const [stockByVariant, setStockByVariant] = useState<Record<string, number>>({});
-  const [isLoadingStock, setIsLoadingStock] = useState(false);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const [sales, setSales] = useState<PaginatedSalesOrders['data']>([]);
+  const [sales, setSales] = useState<SellerSaleOrderItem[]>([]);
   const [salesMeta, setSalesMeta] = useState({
     page: 1,
     pageSize: PAGE_SIZE,
@@ -553,6 +519,88 @@ export function SellerSalesPage({
   const [isLoadingSales, setIsLoadingSales] = useState(true);
   const [salesError, setSalesError] = useState<unknown>(null);
   const [salesPage, setSalesPage] = useState(1);
+
+  const [receiptOrder, setReceiptOrder] = useState<SaleOrderReceiptData | null>(null);
+  const [paymentOrderTarget, setPaymentOrderTarget] =
+    useState<SellerSaleOrderItem | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<SellerSaleOrderItem | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
+  const [amountToPayInput, setAmountToPayInput] = useState('');
+  const [amountReceivedInput, setAmountReceivedInput] = useState('');
+  const [paymentReference, setPaymentReference] = useState('');
+
+  const openConfirmModal = useCallback((order: SellerSaleOrderItem) => {
+    const totalNum = Number(order.total) || 0;
+    const formattedTotal = totalNum > 0 ? totalNum.toFixed(2) : '';
+    setConfirmTarget(order);
+    setPaymentMethod('CASH');
+    setAmountToPayInput(formattedTotal);
+    setAmountReceivedInput(formattedTotal);
+    setPaymentReference('');
+  }, []);
+
+  const closeConfirmModal = useCallback(() => {
+    setConfirmTarget(null);
+    setPaymentMethod('CASH');
+    setAmountToPayInput('');
+    setAmountReceivedInput('');
+    setPaymentReference('');
+  }, []);
+
+  const confirmCalc = useMemo(() => {
+    const orderTotal = confirmTarget ? Number(confirmTarget.total) || 0 : 0;
+    const appliedAmount = Number.parseFloat(amountToPayInput);
+    const hasValidApplied = Number.isFinite(appliedAmount) && appliedAmount > 0;
+    const validApplied = hasValidApplied ? Number(appliedAmount.toFixed(2)) : 0;
+
+    const exceedsTotal = hasValidApplied && validApplied > orderTotal + 0.0001;
+    const isPartial = hasValidApplied && !exceedsTotal && validApplied < orderTotal - 0.0001;
+    const remainingBalance =
+      hasValidApplied && !exceedsTotal
+        ? Math.max(0, Number((orderTotal - validApplied).toFixed(2)))
+        : orderTotal;
+
+    const missingCustomerForCredit = isPartial && !confirmTarget?.customer?.id;
+
+    const received = Number.parseFloat(amountReceivedInput);
+    const validReceived =
+      paymentMethod === 'QR'
+        ? validApplied
+        : Number.isFinite(received) && received >= 0
+          ? Number(received.toFixed(2))
+          : 0;
+
+    const isInsufficientCash =
+      paymentMethod === 'CASH' &&
+      (!hasValidApplied ||
+        amountReceivedInput.trim() === '' ||
+        !Number.isFinite(received) ||
+        received < validApplied - 0.0001);
+
+    const change =
+      paymentMethod === 'CASH' && hasValidApplied && !isInsufficientCash
+        ? Math.max(0, Number((validReceived - validApplied).toFixed(2)))
+        : 0;
+
+    const canConfirm =
+      hasValidApplied &&
+      !exceedsTotal &&
+      !isInsufficientCash &&
+      !missingCustomerForCredit;
+
+    return {
+      orderTotal,
+      validApplied,
+      validReceived,
+      isPartial,
+      remainingBalance,
+      exceedsTotal,
+      missingCustomerForCredit,
+      isInsufficientCash,
+      change,
+      canConfirm,
+    };
+  }, [confirmTarget, paymentMethod, amountToPayInput, amountReceivedInput]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -567,7 +615,16 @@ export function SellerSalesPage({
     try {
       const result = await apiFetch<SalesOrderContext>('/sales-orders/context');
       setContext(result);
-      setWarehouseId((current) => current || result.warehouses[0]?.id || '');
+      setWarehouseId((current) => {
+        if (current) return current;
+        const sellerBranchIds = new Set(
+          (result.seller?.branches ?? []).map((branch) => branch.id),
+        );
+        const preferred = result.warehouses.find((warehouse) =>
+          sellerBranchIds.has(warehouse.branch.id),
+        );
+        return preferred?.id ?? result.warehouses[0]?.id ?? '';
+      });
     } catch (loadError) {
       setContextError(loadError);
     } finally {
@@ -585,7 +642,10 @@ export function SellerSalesPage({
 
     apiFetch<{ data: SalesOrderSeller[] }>('/sellers?pageSize=100&isActive=true')
       .then((result) => {
-        if (!cancelled) setSellers(result.data);
+        if (!cancelled) {
+          setSellers(result.data);
+          setSellerId((current) => current || result.data[0]?.id || '');
+        }
       })
       .catch(() => {
         if (!cancelled) setSellers([]);
@@ -611,6 +671,7 @@ export function SellerSalesPage({
         page: 1,
         pageSize: 30,
         isActive: true,
+        includeStock: true,
         search: debouncedSearch || undefined,
       });
       const result = await apiFetch<PaginatedProducts>(`/products${query}`);
@@ -642,132 +703,56 @@ export function SellerSalesPage({
     void loadCustomers();
   }, [loadCustomers]);
 
-  const loadWarehouseStock = useCallback(
-    async (targetWarehouseId: string, signal?: { cancelled: boolean }) => {
-      if (!targetWarehouseId) {
-        setStockByVariant({});
-        return;
-      }
-
-      setIsLoadingStock(true);
-      try {
-        const map: Record<string, number> = {};
-
-        for (const product of products) {
-          for (const variant of product.variants ?? []) {
-            const entry = (variant.stocks ?? []).find(
-              (s) => !s.warehouseId || s.warehouseId === targetWarehouseId,
-            );
-            if (entry) {
-              const qty = Number(entry.available ?? entry.quantity ?? 0);
-              if (Number.isFinite(qty)) {
-                map[variant.id] = qty;
-              }
-            }
-          }
-        }
-
-        const result = await apiFetch<PaginatedInventoryStock>(
-          `/sales-orders/stock${buildQuery({
-            warehouseId: targetWarehouseId,
-          })}`,
-        );
-
-        if (signal?.cancelled) return;
-
-        for (const row of result.data ?? []) {
-          if (row.warehouseId && row.warehouseId !== targetWarehouseId) {
-            continue;
-          }
-          const variantId = resolveStockVariantId(row);
-          if (!variantId) continue;
-          map[variantId] = resolveStockQuantity(row);
-        }
-
-        if (!signal?.cancelled) {
-          setStockByVariant(map);
-        }
-      } catch {
-        if (!signal?.cancelled) {
-          setStockByVariant({});
-        }
-      } finally {
-        if (!signal?.cancelled) {
-          setIsLoadingStock(false);
-        }
-      }
-    },
-    [products],
+  const selectedWarehouse = useMemo(
+    () => warehouseOptions.find((warehouse) => warehouse.id === warehouseId) ?? null,
+    [warehouseId, warehouseOptions],
   );
+  const selectedBranchName = selectedWarehouse?.branch?.name ?? 'la sucursal seleccionada';
 
-  useEffect(() => {
-    setOtherLocationsByVariant({});
-    const signal = { cancelled: false };
-    void loadWarehouseStock(warehouseId, signal);
-    return () => {
-      signal.cancelled = true;
-    };
-  }, [warehouseId, loadWarehouseStock]);
+  const locationsByVariant = useMemo(() => {
+    const map: Record<string, AvailabilityLocation[]> = {};
 
-  useEffect(() => {
-    if (isLoadingStock || !warehouseId || products.length === 0) {
-      setOtherLocationsByVariant({});
-      return;
-    }
-
-    const zeroStockVariantIds: string[] = [];
     for (const product of products) {
       for (const variant of product.variants ?? []) {
-        const available = stockByVariant[variant.id] ?? 0;
-        if (available <= 0) {
-          zeroStockVariantIds.push(variant.id);
-        }
-      }
-    }
+        const locations = (variant.stocks ?? [])
+          .map((entry): AvailabilityLocation | null => {
+            const entryWarehouseId = entry.warehouseId ?? entry.warehouse?.id;
+            const available = stockEntryAvailable(entry);
+            if (!entryWarehouseId || available <= 0) return null;
+            return {
+              warehouseId: entryWarehouseId,
+              warehouseCode: entry.warehouse?.code ?? '',
+              warehouseName: entry.warehouse?.name ?? '',
+              branchId: entry.warehouse?.branchId ?? null,
+              branchCode: entry.warehouse?.branch?.code ?? null,
+              branchName: entry.warehouse?.branch?.name ?? 'Sucursal',
+              available,
+            };
+          })
+          .filter((location): location is AvailabilityLocation => location !== null)
+          .sort(
+            (a, b) =>
+              a.branchName.localeCompare(b.branchName) ||
+              a.warehouseName.localeCompare(b.warehouseName),
+          );
 
-    if (zeroStockVariantIds.length === 0) {
-      setOtherLocationsByVariant({});
-      return;
-    }
-
-    let cancelled = false;
-
-    void (async () => {
-      const entries = await Promise.all(
-        zeroStockVariantIds.map(
-          async (variantId): Promise<[string, AvailabilityLocation[]]> => {
-            try {
-              const res = await apiFetch<VariantAvailabilityResponse>(
-                `/sales-orders/variants/${variantId}/availability${buildQuery({
-                  excludeWarehouseId: warehouseId,
-                })}`,
-              );
-              return [
-                variantId,
-                res.hasStockElsewhere ? [...res.locations] : [],
-              ];
-            } catch {
-              return [variantId, []];
-            }
-          },
-        ),
-      );
-
-      if (cancelled) return;
-
-      const nextMap: Record<string, AvailabilityLocation[]> = {};
-      for (const [variantId, locations] of entries) {
         if (locations.length > 0) {
-          nextMap[variantId] = locations;
+          map[variant.id] = locations;
         }
       }
-      setOtherLocationsByVariant(nextMap);
-    })();
+    }
 
-    return () => {
-      cancelled = true;
-    };
-  }, [isLoadingStock, warehouseId, products, stockByVariant]);
+    return map;
+  }, [products]);
+
+  const stockByVariant = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [variantId, locations] of Object.entries(locationsByVariant)) {
+      map[variantId] =
+        locations.find((location) => location.warehouseId === warehouseId)?.available ?? 0;
+    }
+    return map;
+  }, [locationsByVariant, warehouseId]);
 
   const loadSales = useCallback(async (targetPage: number) => {
     setIsLoadingSales(true);
@@ -775,7 +760,7 @@ export function SellerSalesPage({
     try {
       const query = buildQuery({ page: targetPage, pageSize: PAGE_SIZE });
       const result = await apiFetch<PaginatedSalesOrders>(`/sales-orders${query}`);
-      setSales(result.data);
+      setSales(result.data as SellerSaleOrderItem[]);
       setSalesMeta(result.meta);
     } catch (loadError) {
       setSalesError(loadError);
@@ -790,10 +775,12 @@ export function SellerSalesPage({
 
   const totals = useMemo(() => {
     const subtotal = cart.reduce((sum, item) => {
-      const quantity = Number(item.quantity) || 0;
-      const price = Number(item.unitPrice) || 0;
-      const discount = clampDiscount(Number(item.discountPct));
-      return sum + quantity * price * (1 - discount / 100);
+      const gross = lineSubtotal(item);
+      const discount = clampDiscountAmount(
+        Number(item.discountAmount),
+        gross,
+      );
+      return sum + Math.max(0, gross - discount);
     }, 0);
     const totalUnits = cart.reduce(
       (sum, item) => sum + (Number(item.quantity) || 0),
@@ -803,38 +790,67 @@ export function SellerSalesPage({
   }, [cart]);
 
   const addVariant = useCallback(
-    (product: Product, variant: ProductVariant): boolean => {
+    (
+      product: Product,
+      variant: ProductVariant,
+      location?: AvailabilityLocation,
+    ): boolean => {
       if (!variant.isActive) {
         toast.error('La variante está inactiva.');
         return false;
       }
-      if (!warehouseId) {
+      const targetWarehouseId = location?.warehouseId ?? warehouseId;
+      if (!targetWarehouseId) {
         toast.error('Seleccione primero un almacén.');
         return false;
       }
-      const available = stockByVariant[variant.id] ?? 0;
+
+      const available = location?.available ?? stockByVariant[variant.id] ?? 0;
       if (available <= 0) {
+        const alternatives = locationsByVariant[variant.id] ?? [];
+        const hint =
+          alternatives.length > 0
+            ? ` Disponible en ${alternatives
+                .map((item) => `${item.branchName} (${item.available})`)
+                .join(', ')}.`
+            : '';
         toast.error(
-          'No hay stock disponible de esta variante en el almacén seleccionado.',
+          `No hay stock de esta variante en ${selectedBranchName}.${hint}`,
         );
         return false;
       }
 
+      if (targetWarehouseId !== warehouseId) {
+        const targetLabel = location?.branchName ?? 'otra sucursal';
+        if (
+          cart.length > 0 &&
+          !window.confirm(
+            `El carrito actual pertenece a otra sucursal y se vaciará para vender desde ${targetLabel}. ¿Desea continuar?`,
+          )
+        ) {
+          return false;
+        }
+        setWarehouseId(targetWarehouseId);
+        setCart([]);
+        toast.info(`Sucursal seleccionada: ${targetLabel}.`);
+      }
+
       setCart((current) => {
-        const existing = current.find((item) => item.variantId === variant.id);
+        const base = targetWarehouseId === warehouseId ? current : [];
+        const existing = base.find((item) => item.variantId === variant.id);
         if (existing) {
           if (existing.quantity >= available) {
             toast.error('La cantidad supera el stock disponible.');
-            return current;
+            return base;
           }
-          return current.map((item) =>
+          return base.map((item) =>
             item.variantId === variant.id
               ? { ...item, quantity: item.quantity + 1 }
               : item,
           );
         }
         return [
-          ...current,
+          ...base,
           {
             variantId: variant.id,
             productName: product.name,
@@ -842,16 +858,26 @@ export function SellerSalesPage({
             quantity: 1,
             unitPrice: variant.salePrice ?? '0',
             minSalePrice: variant.minSalePrice ?? '',
-            discountPct: '0',
+            discountAmount: '0',
             available,
           },
         ];
       });
 
-      toast.success(`Agregado: ${product.name} (${variant.sku})`);
+      toast.success(
+        location
+          ? `Agregado desde ${location.branchName}: ${product.name} (${variant.sku})`
+          : `Agregado: ${product.name} (${variant.sku})`,
+      );
       return true;
     },
-    [stockByVariant, warehouseId],
+    [
+      cart.length,
+      locationsByVariant,
+      selectedBranchName,
+      stockByVariant,
+      warehouseId,
+    ],
   );
 
   const handleBarcodeDetected = useCallback(
@@ -882,6 +908,7 @@ export function SellerSalesPage({
           page: 1,
           pageSize: 15,
           isActive: true,
+          includeStock: true,
           search: code,
         });
         const response = await apiFetch<PaginatedProducts>(`/products${query}`);
@@ -954,10 +981,10 @@ export function SellerSalesPage({
     );
   }
 
-  function updateDiscount(variantId: string, discountPct: string): void {
+  function updateDiscount(variantId: string, discountAmount: string): void {
     setCart((current) =>
       current.map((item) =>
-        item.variantId === variantId ? { ...item, discountPct } : item,
+        item.variantId === variantId ? { ...item, discountAmount } : item,
       ),
     );
   }
@@ -976,6 +1003,91 @@ export function SellerSalesPage({
       }
       return next;
     });
+  }
+
+  async function confirmDraftSale(order: SellerSaleOrderItem): Promise<void> {
+    if (!confirmCalc.canConfirm) {
+      if (confirmCalc.missingCustomerForCredit) {
+        toast.error('Asigne un cliente a la venta para registrar un pago a cuenta.');
+      } else if (confirmCalc.exceedsTotal) {
+        toast.error('El monto a cobrar no puede superar el total de la venta.');
+      } else if (confirmCalc.isInsufficientCash) {
+        toast.error('El efectivo recibido no puede ser menor al monto a cobrar.');
+      } else {
+        toast.error('Ingrese un monto válido mayor a cero.');
+      }
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const confirmed = await apiFetch<SellerSaleOrderItem>(
+        `/sales-orders/${order.id}/confirm`,
+        {
+          method: 'POST',
+          idempotencyKey: newIdempotencyKey(),
+          body: {
+            paymentMethod,
+            amount: confirmCalc.validApplied,
+            amountReceived:
+              paymentMethod === 'CASH' ? confirmCalc.validReceived : confirmCalc.validApplied,
+            ...(paymentReference.trim()
+              ? { paymentReference: paymentReference.trim() }
+              : {}),
+          },
+        },
+      );
+
+      toast.success(
+        `Venta ${order.code} cobrada y confirmada (${formatCurrency(confirmCalc.validApplied)}).`,
+      );
+      closeConfirmModal();
+      setReceiptOrder(confirmed);
+      await Promise.all([
+        loadContext(),
+        loadProducts(),
+        loadSales(salesPage),
+      ]);
+    } catch (err) {
+      toast.error('No se pudo cobrar/confirmar la venta', {
+        description: getErrorMessage(err),
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleRegisterPayment(
+    orderId: string,
+    payload: RegisterPaymentPayload,
+  ): Promise<void> {
+    setIsSubmitting(true);
+    try {
+      const updated = await apiFetch<SellerSaleOrderItem>(
+        `/sales-orders/${orderId}/payments`,
+        {
+          method: 'POST',
+          idempotencyKey: newIdempotencyKey(),
+          body: payload,
+        },
+      );
+
+      const fin = getSaleFinancials(updated);
+      toast.success(
+        fin.balance <= 0.009
+          ? `Abono registrado · ${updated.code} quedó saldada.`
+          : `Abono registrado · Saldo restante: ${formatCurrency(fin.balance)}.`,
+      );
+      setPaymentOrderTarget(null);
+      setReceiptOrder(updated);
+      await Promise.all([loadContext(), loadSales(salesPage)]);
+    } catch (err) {
+      toast.error('No se pudo registrar el abono', {
+        description: getErrorMessage(err),
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   async function submitSale(): Promise<void> {
@@ -1036,19 +1148,32 @@ export function SellerSalesPage({
     }
 
     const invalidDiscount = cart.find((item) => {
-      if (item.discountPct.trim() === '') return false;
-      const pct = Number(item.discountPct);
-      return !Number.isFinite(pct) || pct < 0 || pct > 100;
+      if (item.discountAmount.trim() === '') return false;
+      const amount = Number(item.discountAmount);
+      const gross = lineSubtotal(item);
+      return !Number.isFinite(amount) || amount < 0 || amount > gross;
     });
     if (invalidDiscount) {
-      toast.error('El descuento debe estar entre 0% y 100%.');
+      toast.error(
+        'El descuento debe estar entre Bs 0,00 y el subtotal de la línea.',
+      );
       return;
     }
 
     const belowMinimum = cart.find((item) => {
       if (!item.minSalePrice) return false;
+      const gross = lineSubtotal(item);
+      const discount = clampDiscountAmount(
+        Number(item.discountAmount),
+        gross,
+      );
+      const quantity = Number(item.quantity) || 0;
       const effective =
-        Number(item.unitPrice) * (1 - clampDiscount(Number(item.discountPct)) / 100);
+        quantity > 0
+          ? Math.round(
+              ((gross - discount) / quantity + Number.EPSILON) * 100,
+            ) / 100
+          : Number(item.unitPrice) || 0;
       return effective < Number(item.minSalePrice);
     });
 
@@ -1072,20 +1197,24 @@ export function SellerSalesPage({
             ? { newCustomer: newCustomerPayload }
             : { customerId: customerId || null }),
           notes: notes.trim() || null,
-          items: cart.map((item) => ({
-            variantId: item.variantId,
-            quantity: Number(item.quantity),
-            unitPrice: Number(item.unitPrice),
-            discountPct: clampDiscount(Number(item.discountPct)),
-          })),
+          items: cart.map((item) => {
+            const gross = lineSubtotal(item);
+            return {
+              variantId: item.variantId,
+              quantity: Number(item.quantity),
+              unitPrice: Number(item.unitPrice),
+              discountAmount: clampDiscountAmount(
+                Number(item.discountAmount),
+                gross,
+              ),
+            };
+          }),
         },
       });
       toast.success(
         newCustomerPayload
-          ? 'Cliente registrado y venta guardada como borrador.'
-          : adminMode
-            ? 'Venta registrada como borrador. Puedes confirmarla desde Administrar ventas.'
-            : 'Venta registrada como borrador. Un administrador debe confirmarla.',
+          ? 'Cliente registrado y venta guardada. Ya puede cobrarla e imprimir el recibo.'
+          : 'Venta registrada. Ya puede cobrarla e imprimir su recibo.',
       );
       setCart([]);
       setNotes('');
@@ -1096,7 +1225,7 @@ export function SellerSalesPage({
       await Promise.all([
         loadContext(),
         loadCustomers(),
-        loadWarehouseStock(warehouseId),
+        loadProducts(),
         loadSales(1),
       ]);
     } catch (submitError) {
@@ -1131,8 +1260,8 @@ export function SellerSalesPage({
         title={adminMode ? 'Registrar venta' : 'Punto de venta'}
         description={
           adminMode
-            ? 'Registre una venta a nombre de un vendedor. Quedará en borrador para su confirmación.'
-            : 'Busque o escanee códigos de barras desde su dispositivo y arme el pedido.'
+            ? 'Registre una venta a nombre de un vendedor, cóbrela y emita su recibo.'
+            : 'Busque o escanee códigos de barras, cobre la venta e imprima el recibo directamente.'
         }
         icon={ShoppingCart}
         actions={
@@ -1158,7 +1287,6 @@ export function SellerSalesPage({
                   loadContext(),
                   loadProducts(),
                   loadCustomers(),
-                  loadWarehouseStock(warehouseId),
                   loadSales(1),
                 ]);
               }}
@@ -1240,10 +1368,10 @@ export function SellerSalesPage({
 
       <Alert variant="info">
         <AlertTriangle aria-hidden />
-        <AlertTitle>Flujo de confirmación</AlertTitle>
+        <AlertTitle>Cobro y recibo directo</AlertTitle>
         <AlertDescription>
-          La venta se registra en borrador sin descontar stock hasta que un administrador la
-          confirme.
+          Registre la venta y luego use <strong>Cobrar</strong> en la tabla de ventas para
+          confirmar el cobro e <strong>imprimir el recibo.</strong>
         </AlertDescription>
       </Alert>
 
@@ -1355,79 +1483,89 @@ export function SellerSalesPage({
                       product.variants.map((variant) => {
                         const available = stockByVariant[variant.id] ?? 0;
                         const priceNum = Number(variant.salePrice ?? 0);
-                        const otherLocations =
-                          otherLocationsByVariant[variant.id] ?? [];
-                        const hasStockElsewhere =
-                          available <= 0 && otherLocations.length > 0;
+                        const allLocations = locationsByVariant[variant.id] ?? [];
+                        const otherLocations = allLocations.filter(
+                          (location) => location.warehouseId !== warehouseId,
+                        );
+                        const unitSymbol = variant.unitOfMeasure?.symbol ?? '';
 
                         return (
                           <div
                             key={variant.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-background px-3 py-2.5"
+                            className="space-y-2 rounded-lg border border-border/80 bg-background px-3 py-2.5"
                           >
-                            <div className="min-w-0">
-                              <p className="truncate text-sm font-medium">
-                                {variant.name}
-                              </p>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                                <span>SKU {variant.sku}</span>
-                                <span>·</span>
-                                <span
-                                  className={
-                                    isLoadingStock
-                                      ? 'text-muted-foreground'
-                                      : available > 0
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-medium">
+                                  {variant.name}
+                                </p>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                                  <span>SKU {variant.sku}</span>
+                                  <span>·</span>
+                                  <span
+                                    className={
+                                      available > 0
                                         ? 'font-medium text-emerald-700 dark:text-emerald-400'
                                         : 'text-destructive'
-                                  }
-                                >
-                                  Stock: {isLoadingStock ? '…' : available}
-                                  {variant.unitOfMeasure
-                                    ? ` ${variant.unitOfMeasure.symbol}`
-                                    : ''}
-                                </span>
-                                {variant.salePrice != null &&
-                                  variant.salePrice !== '' && (
-                                    <>
-                                      <span>·</span>
-                                      <span className="font-semibold text-foreground">
-                                        {formatCurrency(priceNum)}
-                                      </span>
-                                    </>
-                                  )}
+                                    }
+                                  >
+                                    {selectedBranchName}: {available}
+                                    {unitSymbol ? ` ${unitSymbol}` : ''}
+                                  </span>
+                                  {variant.salePrice != null &&
+                                    variant.salePrice !== '' && (
+                                      <>
+                                        <span>·</span>
+                                        <span className="font-semibold text-foreground">
+                                          {formatCurrency(priceNum)}
+                                        </span>
+                                      </>
+                                    )}
+                                </div>
                               </div>
+
+                              {available > 0 ? (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  className="h-9 shrink-0"
+                                  disabled={!variant.isActive}
+                                  onClick={() => addVariant(product, variant)}
+                                >
+                                  <Plus className="size-4" aria-hidden />
+                                  Agregar
+                                </Button>
+                              ) : null}
                             </div>
 
-                            {available > 0 ? (
-                              <Button
-                                type="button"
-                                size="sm"
-                                className="h-9 shrink-0"
-                                disabled={isLoadingStock || !variant.isActive}
-                                onClick={() => addVariant(product, variant)}
-                              >
-                                <Plus className="size-4" aria-hidden />
-                                Agregar
-                              </Button>
-                            ) : hasStockElsewhere ? (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                className="h-9 shrink-0 text-xs"
-                                onClick={() =>
-                                  setAvailabilityModalData({
-                                    productName: product.name,
-                                    variantName: variant.name,
-                                    sku: variant.sku,
-                                    unitSymbol: variant.unitOfMeasure?.symbol,
-                                    locations: otherLocations,
-                                  })
-                                }
-                              >
-                                <Building2 className="size-3.5" aria-hidden />
-                                Ver en qué sucursal existe
-                              </Button>
+                            {otherLocations.length > 0 ? (
+                              <div className="space-y-1 border-t border-border/60 pt-2">
+                                <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                                  Disponible en otras sucursales
+                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {otherLocations.map((location) => (
+                                    <button
+                                      key={location.warehouseId}
+                                      type="button"
+                                      onClick={() =>
+                                        addVariant(product, variant, location)
+                                      }
+                                      title={`Agregar desde ${location.branchName}`}
+                                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-1 text-left text-[11px] font-medium text-primary transition hover:bg-primary/10"
+                                    >
+                                      <Building2
+                                        className="size-3 shrink-0"
+                                        aria-hidden
+                                      />
+                                      <span className="truncate">
+                                        {location.branchName}: {location.available}
+                                        {unitSymbol ? ` ${unitSymbol}` : ''}
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
                             ) : null}
                           </div>
                         );
@@ -1487,12 +1625,22 @@ export function SellerSalesPage({
               )}
 
               <div className="space-y-1.5">
-                <Label htmlFor="sale-warehouse">Almacén</Label>
+                <Label htmlFor="sale-warehouse">Sucursal / almacén</Label>
                 <select
                   id="sale-warehouse"
                   value={warehouseId}
                   onChange={(event) => {
-                    setWarehouseId(event.target.value);
+                    const nextWarehouseId = event.target.value;
+                    if (nextWarehouseId === warehouseId) return;
+                    if (
+                      cart.length > 0 &&
+                      !window.confirm(
+                        'Cambiar de sucursal vaciará el carrito actual. ¿Desea continuar?',
+                      )
+                    ) {
+                      return;
+                    }
+                    setWarehouseId(nextWarehouseId);
                     setCart([]);
                   }}
                   className="h-10 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1500,10 +1648,14 @@ export function SellerSalesPage({
                   <option value="">Seleccionar almacén</option>
                   {warehouseOptions.map((warehouse) => (
                     <option key={warehouse.id} value={warehouse.id}>
-                      {warehouse.code} · {warehouse.name}
+                      {warehouse.branch?.name ?? 'Sucursal'} · {warehouse.name}
                     </option>
                   ))}
                 </select>
+                <p className="text-xs text-muted-foreground">
+                  Puede vender desde cualquier sucursal. El stock se descuenta del
+                  almacén seleccionado.
+                </p>
               </div>
 
               <div className="space-y-2">
@@ -1764,27 +1916,35 @@ export function SellerSalesPage({
                         </div>
 
                         <div className="space-y-1">
-                          <Label className="text-xs">Descuento %</Label>
+                          <Label className="text-xs">Descuento (Bs)</Label>
                           <Input
                             type="number"
                             min={0}
-                            max={100}
+                            max={lineSubtotal(item)}
                             step="0.01"
-                            value={item.discountPct}
+                            value={item.discountAmount}
                             onChange={(event) =>
                               updateDiscount(item.variantId, event.target.value)
                             }
                             className="h-9"
                           />
+                          <p className="text-[11px] text-muted-foreground">
+                            Máx.: {formatCurrency(lineSubtotal(item))}
+                          </p>
                         </div>
 
                         <div className="space-y-1">
                           <Label className="text-xs">Subtotal</Label>
                           <p className="flex h-9 items-center text-sm font-semibold">
                             {formatCurrency(
-                              item.quantity *
-                                (Number(item.unitPrice) || 0) *
-                                (1 - clampDiscount(Number(item.discountPct)) / 100),
+                              Math.max(
+                                0,
+                                lineSubtotal(item) -
+                                  clampDiscountAmount(
+                                    Number(item.discountAmount),
+                                    lineSubtotal(item),
+                                  ),
+                              ),
                             )}
                           </p>
                         </div>
@@ -1901,24 +2061,87 @@ export function SellerSalesPage({
                   <TableHead>Estado</TableHead>
                   <TableHead>Ítems</TableHead>
                   <TableHead className="text-right">Total</TableHead>
+                  <TableHead className="text-right">Saldo</TableHead>
+                  <TableHead className="text-right">Acciones</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sales.map((sale) => (
-                  <TableRow key={sale.id}>
-                    <TableCell className="font-medium">{sale.code}</TableCell>
-                    <TableCell>{formatDateTime(sale.orderDate)}</TableCell>
-                    <TableCell>
-                      <Badge variant={STATUS_VARIANTS[sale.status]}>
-                        {STATUS_LABELS[sale.status]}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>{sale.items.length}</TableCell>
-                    <TableCell className="text-right font-medium">
-                      {formatCurrency(Number(sale.total))}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {sales.map((sale) => {
+                  const fin = getSaleFinancials(sale);
+                  return (
+                    <TableRow key={sale.id}>
+                      <TableCell className="font-medium">{sale.code}</TableCell>
+                      <TableCell>{formatDateTime(sale.orderDate)}</TableCell>
+                      <TableCell>
+                        <Badge variant={STATUS_VARIANTS[sale.status]}>
+                          {STATUS_LABELS[sale.status]}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>{sale.items.length}</TableCell>
+                      <TableCell className="text-right font-medium">
+                        <span className="block">{formatCurrency(fin.total)}</span>
+                        {fin.discount > 0.009 ? (
+                          <span className="block text-xs font-normal text-amber-700 dark:text-amber-400">
+                            Descuento: {formatCurrency(fin.discount)}
+                          </span>
+                        ) : null}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {sale.status === 'CONFIRMED' ? (
+                          <span
+                            className={
+                              fin.balance > 0.009
+                                ? 'font-semibold text-amber-700 dark:text-amber-400'
+                                : 'text-emerald-700 dark:text-emerald-400'
+                            }
+                          >
+                            {formatCurrency(fin.balance)}
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex justify-end gap-1.5">
+                          {sale.status === 'DRAFT' && canPay ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() => openConfirmModal(sale)}
+                            >
+                              <CheckCircle2 className="size-3.5" aria-hidden />
+                              Cobrar
+                            </Button>
+                          ) : null}
+                          {sale.status === 'CONFIRMED' &&
+                          fin.balance > 0.009 &&
+                          canPay ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => setPaymentOrderTarget(sale)}
+                            >
+                              <Wallet className="size-3.5" aria-hidden />
+                              Abonar
+                            </Button>
+                          ) : null}
+                          {sale.status === 'CONFIRMED' ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setReceiptOrder(sale)}
+                            >
+                              <Printer className="size-3.5" aria-hidden />
+                              Recibo
+                            </Button>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
             <div className="flex items-center justify-between border-t border-border px-4 py-3 text-sm">
@@ -1950,6 +2173,188 @@ export function SellerSalesPage({
         )}
       </div>
 
+      <Dialog
+        open={confirmTarget !== null}
+        onOpenChange={(open) => !open && closeConfirmModal()}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Cobrar y confirmar venta</DialogTitle>
+            <DialogDescription>
+              Registre el cobro total o a cuenta de {confirmTarget?.code ?? 'la venta'} y
+              emita el recibo para el cliente.
+            </DialogDescription>
+          </DialogHeader>
+
+          {confirmTarget ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between rounded-xl border border-border bg-muted/30 px-4 py-3">
+                <div className="text-xs text-muted-foreground">
+                  <p className="font-medium text-foreground">{confirmTarget.code}</p>
+                  <p>
+                    {confirmTarget.customer
+                      ? confirmTarget.customer.tradeName || confirmTarget.customer.legalName
+                      : 'Sin cliente registrado'}
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-xs text-muted-foreground">Total venta</p>
+                  <p className="text-lg font-bold text-foreground">
+                    {formatCurrency(confirmCalc.orderTotal)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label>Tipo de pago</Label>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    type="button"
+                    variant={paymentMethod === 'CASH' ? 'default' : 'outline'}
+                    className="h-10 justify-center gap-2"
+                    onClick={() => {
+                      setPaymentMethod('CASH');
+                      if (!amountReceivedInput) {
+                        setAmountReceivedInput(amountToPayInput);
+                      }
+                    }}
+                  >
+                    <Banknote className="size-4" aria-hidden />
+                    Efectivo
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={paymentMethod === 'QR' ? 'default' : 'outline'}
+                    className="h-10 justify-center gap-2"
+                    onClick={() => setPaymentMethod('QR')}
+                  >
+                    <QrCode className="size-4" aria-hidden />
+                    QR
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="seller-amount-to-pay">Monto a cobrar</Label>
+                    <button
+                      type="button"
+                      className="text-[11px] font-medium text-primary hover:underline"
+                      onClick={() => {
+                        const full = confirmCalc.orderTotal.toFixed(2);
+                        setAmountToPayInput(full);
+                        if (paymentMethod === 'CASH') {
+                          setAmountReceivedInput(full);
+                        }
+                      }}
+                    >
+                      Total
+                    </button>
+                  </div>
+                  <Input
+                    id="seller-amount-to-pay"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    max={confirmCalc.orderTotal}
+                    value={amountToPayInput}
+                    onChange={(event) => {
+                      setAmountToPayInput(event.target.value);
+                      if (paymentMethod === 'CASH') {
+                        setAmountReceivedInput(event.target.value);
+                      }
+                    }}
+                  />
+                </div>
+
+                {paymentMethod === 'CASH' ? (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="seller-payment-received">Efectivo recibido</Label>
+                    <Input
+                      id="seller-payment-received"
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={amountReceivedInput}
+                      onChange={(event) => setAmountReceivedInput(event.target.value)}
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="seller-payment-ref">Referencia QR (opcional)</Label>
+                    <Input
+                      id="seller-payment-ref"
+                      value={paymentReference}
+                      onChange={(event) => setPaymentReference(event.target.value)}
+                      placeholder="Ej. QR-1024"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5 rounded-xl border border-border bg-muted/20 p-3 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Saldo pendiente tras cobro</span>
+                  <span className="font-bold">
+                    {formatCurrency(confirmCalc.remainingBalance)}
+                  </span>
+                </div>
+                {paymentMethod === 'CASH' && !confirmCalc.isInsufficientCash ? (
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Cambio a devolver</span>
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                      {formatCurrency(confirmCalc.change)}
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+
+              {confirmCalc.missingCustomerForCredit ? (
+                <p className="text-xs font-medium text-destructive">
+                  Asigne un cliente a la venta para poder dejar saldo a cuenta.
+                </p>
+              ) : null}
+              {confirmCalc.isInsufficientCash ? (
+                <p className="text-xs font-medium text-destructive">
+                  El efectivo recibido debe ser igual o mayor al monto a cobrar.
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={closeConfirmModal}
+              disabled={isSubmitting}
+            >
+              Volver
+            </Button>
+            <Button
+              type="button"
+              onClick={() => confirmTarget && void confirmDraftSale(confirmTarget)}
+              disabled={isSubmitting || !confirmTarget || !confirmCalc.canConfirm}
+            >
+              {isSubmitting ? 'Procesando…' : 'Cobrar y emitir recibo'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <RegisterPaymentDialog
+        order={paymentOrderTarget}
+        submitting={isSubmitting}
+        onClose={() => setPaymentOrderTarget(null)}
+        onSubmit={handleRegisterPayment}
+      />
+
+      <SaleReceiptDialog
+        order={receiptOrder}
+        onClose={() => setReceiptOrder(null)}
+      />
+
       {scannerOpen && (
         <SalesBarcodeScannerModal
           onDetected={(code) => void handleBarcodeDetected(code)}
@@ -1961,13 +2366,6 @@ export function SellerSalesPage({
         <ProductImageLightbox
           product={lightboxProduct}
           onClose={() => setLightboxProduct(null)}
-        />
-      )}
-
-      {availabilityModalData && (
-        <BranchAvailabilityModal
-          modalData={availabilityModalData}
-          onClose={() => setAvailabilityModalData(null)}
         />
       )}
     </div>
