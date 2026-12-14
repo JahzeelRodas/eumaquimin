@@ -25,11 +25,23 @@ export interface PasswordContext {
   lastName?: string;
 }
 
+export interface PasswordValidationOptions {
+  /**
+   * Permite que contraseñas temporales generadas por el sistema incluyan el
+   * nombre del usuario. El resto de reglas de la política se sigue validando.
+   */
+  allowPersonalData?: boolean;
+}
+
 @Injectable()
 export class PasswordPolicyService {
   constructor(private readonly config: ConfigService) {}
 
-  validate(password: string, context: PasswordContext): void {
+  validate(
+    password: string,
+    context: PasswordContext,
+    options: PasswordValidationOptions = {},
+  ): void {
     const minLength = this.config.get<number>(APP_CONFIG_KEYS.passwordMinLength) ?? 12;
     const violations: string[] = [];
 
@@ -48,12 +60,20 @@ export class PasswordPolicyService {
     }
 
     const localPart = context.email.split('@')[0]?.toLowerCase() ?? '';
-    if (localPart.length >= 3 && normalized.includes(localPart)) {
+    if (
+      !options.allowPersonalData &&
+      localPart.length >= 3 &&
+      normalized.includes(localPart)
+    ) {
       violations.push('No debe contener el correo del usuario.');
     }
     for (const value of [context.firstName, context.lastName]) {
       const normalizedValue = value?.trim().toLowerCase() ?? '';
-      if (normalizedValue.length >= 3 && normalized.includes(normalizedValue)) {
+      if (
+        !options.allowPersonalData &&
+        normalizedValue.length >= 3 &&
+        normalized.includes(normalizedValue)
+      ) {
         violations.push('No debe contener nombres personales del usuario.');
         break;
       }

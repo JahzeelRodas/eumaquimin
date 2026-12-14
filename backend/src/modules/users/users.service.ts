@@ -19,7 +19,6 @@ import {
   type PaginatedResult,
 } from '../../common/dto/pagination-query.dto';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
-import { randomToken } from '../../common/utils/crypto.util';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import type {
   CreateUserDto,
@@ -322,13 +321,20 @@ export class UsersService {
       );
     }
 
-    const temporaryPassword = this.generateTemporaryPassword();
-
-    this.passwordPolicy.validate(temporaryPassword, {
-      email,
+    const temporaryPassword = this.generateTemporaryPassword({
       firstName,
       lastName,
     });
+
+    this.passwordPolicy.validate(
+      temporaryPassword,
+      {
+        email,
+        firstName,
+        lastName,
+      },
+      { allowPersonalData: true },
+    );
 
     const passwordHash = await argon2.hash(
       temporaryPassword,
@@ -1020,14 +1026,21 @@ export class UsersService {
     let password = newPassword;
 
     if (!password) {
-      password = this.generateTemporaryPassword();
+      password = this.generateTemporaryPassword({
+        firstName: user.firstName,
+        lastName: user.lastName,
+      });
     }
 
-    this.passwordPolicy.validate(password, {
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-    });
+    this.passwordPolicy.validate(
+      password,
+      {
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+      },
+      { allowPersonalData: !newPassword },
+    );
 
     const passwordHash = await argon2.hash(
       password,
@@ -1547,24 +1560,49 @@ export class UsersService {
     }
   }
 
-  private generateTemporaryPassword(): string {
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const candidate = `Euma-${randomToken(9)}!9`;
+  /**
+   * Genera una contraseña temporal fácil de recordar para el usuario:
+   * Nombre + Apellido + dd/MM/yyyy. Ejemplo: JuanPerez+14/12/2026.
+   *
+   * Se eliminan espacios y acentos para facilitar su escritura. La cuenta
+   * sigue marcada con mustChangePassword, por lo que se solicitará cambiarla
+   * en el primer inicio de sesión.
+   */
+  private generateTemporaryPassword(input: {
+    firstName: string;
+    lastName: string;
+    date?: Date;
+  }): string {
+    const date = input.date ?? new Date();
+    const normalizedName =
+      `${this.normalizeNameForPassword(input.firstName)}` +
+      `${this.normalizeNameForPassword(input.lastName)}`;
 
-      try {
-        this.passwordPolicy.validate(candidate, {
-          email: 'temporal@eumaquimin.local',
-        });
+    // Garantiza mayúscula y minúscula incluso con nombres de una sola letra.
+    const name =
+      /[A-Z]/.test(normalizedName) && /[a-z]/.test(normalizedName)
+        ? normalizedName
+        : `Vendedor${normalizedName}`;
 
-        return candidate;
-      } catch {
-        // Se reintenta con otro valor aleatorio.
-      }
-    }
+    const day = String(date.getDate()).padStart(2, '0');
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const year = date.getFullYear();
 
-    throw new BusinessRuleError(
-      'USER_TEMP_PASSWORD_FAILED',
-      'No se pudo generar una contraseña temporal segura.',
-    );
+    return `${name || 'Vendedor'}+${day}/${month}/${year}`;
+  }
+
+  private normalizeNameForPassword(value: string): string {
+    const firstWord =
+      value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^A-Za-z\s]/g, '')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)[0] ?? '';
+
+    return firstWord
+      ? firstWord.charAt(0).toUpperCase() + firstWord.slice(1).toLowerCase()
+      : '';
   }
 }

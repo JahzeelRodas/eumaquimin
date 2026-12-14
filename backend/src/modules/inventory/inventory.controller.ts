@@ -31,6 +31,18 @@ export class InventoryController {
     return this.inventoryService.findStock(user, query);
   }
 
+  @Get('stock/low-stock')
+  @RequirePermissions('inventory.stock.read')
+  @ApiOperation({
+    summary: 'Resumen de productos con stock disponible menor a 5 unidades.',
+  })
+  findLowStock(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: InventoryStockQueryDto,
+  ) {
+    return this.inventoryService.findLowStock(user, query);
+  }
+
   @Post('stock/adjustments')
   @RequirePermissions('inventory.adjustment.create')
   @ApiOperation({

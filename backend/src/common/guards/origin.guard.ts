@@ -24,7 +24,7 @@ export class OriginGuard implements CanActivate {
 
     if (originHeader) {
       const origin = this.toOrigin(originHeader);
-      if (!origin || !allowed.includes(origin)) {
+      if (!origin || !this.isAccepted(origin, allowed)) {
         throw new ForbiddenError('AUTH_ORIGIN_NOT_ALLOWED', 'Origen de la solicitud no permitido.');
       }
       return true;
@@ -32,7 +32,7 @@ export class OriginGuard implements CanActivate {
 
     if (refererHeader) {
       const refererOrigin = this.toOrigin(refererHeader);
-      if (!refererOrigin || !allowed.includes(refererOrigin)) {
+      if (!refererOrigin || !this.isAccepted(refererOrigin, allowed)) {
         throw new ForbiddenError(
           'AUTH_ORIGIN_NOT_ALLOWED',
           'Origen de la solicitud no permitido.',
@@ -60,6 +60,32 @@ export class OriginGuard implements CanActivate {
           .filter((value): value is string => Boolean(value)),
       ),
     );
+  }
+
+  private isAccepted(origin: string, allowed: string[]): boolean {
+    if (allowed.includes(origin)) return true;
+    // En desarrollo se permite cualquier host loopback (localhost, 127.0.0.1, ::1),
+    // sin importar el puerto, para poder abrir el frontend de más de una forma.
+    // En producción solo cuentan los orígenes configurados.
+    return this.isDevelopment() && this.isLoopback(origin);
+  }
+
+  private isDevelopment(): boolean {
+    return this.config.get<string>(APP_CONFIG_KEYS.nodeEnv) !== 'production';
+  }
+
+  private isLoopback(origin: string): boolean {
+    try {
+      const { hostname } = new URL(origin);
+      return (
+        hostname === 'localhost' ||
+        hostname === '127.0.0.1' ||
+        hostname === '::1' ||
+        hostname === '[::1]'
+      );
+    } catch {
+      return false;
+    }
   }
 
   private headerValue(value: string | string[] | undefined): string | undefined {

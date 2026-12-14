@@ -46,7 +46,7 @@ describe('AuthService - refresh', () => {
     refreshTokenHash: 'refresh-hash',
     status: 'ACTIVE',
     replacedBySessionId: null,
-    expiresAt: new Date('2026-12-01T12:00:00.000Z'),
+    expiresAt: new Date('2099-12-01T12:00:00.000Z'),
     revokedAt: null,
     user: {
       id: 'user-1',

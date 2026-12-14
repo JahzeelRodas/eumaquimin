@@ -67,9 +67,22 @@ export class AuthController {
   ) {
     const refreshToken = request.cookies?.[COOKIE_NAMES.refresh];
     if (!refreshToken) {
+      this.cookieService.clearAuthCookies(response);
       throw new UnauthorizedError('AUTH_REFRESH_MISSING', 'Sesión no válida o expirada.');
     }
-    const result = await this.authService.refresh(refreshToken, this.meta(request));
+
+    let result: Awaited<ReturnType<AuthService['refresh']>>;
+    try {
+      result = await this.authService.refresh(refreshToken, this.meta(request));
+    } catch (error) {
+      // Si el refresh ya no es válido, no dejamos cookies de sesión obsoletas
+      // en el navegador. El frontend podrá redirigir limpiamente al login.
+      if (error instanceof UnauthorizedError) {
+        this.cookieService.clearAuthCookies(response);
+      }
+      throw error;
+    }
+
     this.cookieService.setAuthCookies(response, result);
     return { user: result.user };
   }

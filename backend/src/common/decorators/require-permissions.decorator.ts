@@ -9,3 +9,12 @@ export const RequirePermissions = (...permissions: string[]): MethodDecorator & 
   SetMetadata(METADATA_KEYS.permissions, permissions);
 
 export const PERMISSIONS_KEY = METADATA_KEYS.permissions;
+
+/**
+ * Exige que el usuario tenga al menos uno de los permisos indicados.
+ * Ejemplo: @RequireAnyPermissions('sales.sale.pay', 'sales.sale.authorize')
+ */
+export const RequireAnyPermissions = (...permissions: string[]): MethodDecorator & ClassDecorator =>
+  SetMetadata(METADATA_KEYS.permissionsAny, permissions);
+
+export const PERMISSIONS_ANY_KEY = METADATA_KEYS.permissionsAny;

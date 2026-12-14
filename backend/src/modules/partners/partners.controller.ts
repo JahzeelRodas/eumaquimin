@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -13,6 +13,11 @@ import {
   UpdatePartnerDto,
   UpdatePartnerStatusDto,
 } from './dto/partner.dto';
+import {
+  CreatePartnerProductPurchaseDto,
+  PartnerProductPurchaseQueryDto,
+  UpdatePartnerProductPurchaseDto,
+} from './dto/partner-product-purchase.dto';
 
 @ApiTags('socios')
 @ApiBearerAuth()
@@ -46,6 +51,15 @@ export class PartnersController {
     return this.partnersService.updateParticipations(user, dto, requestMeta(request));
   }
 
+  @Get('summary')
+  @RequirePermissions('partners.partner.read')
+  @ApiOperation({ summary: 'Resumen global de socios, capital y ganancia estimada' })
+  findSummary(@CurrentUser() user: AuthenticatedUser) {
+    return this.partnersService.findGlobalSummary({
+      redactFinancial: !user.hasFinancialAccess,
+    });
+  }
+
   @Get(':id')
   @RequirePermissions('partners.partner.read')
   @ApiOperation({ summary: 'Obtiene un socio por id' })
@@ -69,6 +83,72 @@ export class PartnersController {
   @ApiOperation({ summary: 'Historial de participaciones con vigencia' })
   async listParticipations(@Param('id') id: string) {
     return { data: await this.partnersService.listParticipations(id) };
+  }
+
+  @Get(':id/product-purchases')
+  @RequirePermissions('partners.partner.read')
+  @ApiOperation({ summary: 'Lista los productos adquiridos con capital del socio' })
+  listProductPurchases(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Query() query: PartnerProductPurchaseQueryDto,
+  ) {
+    return this.partnersService.listProductPurchases(id, query, {
+      redactFinancial: !user.hasFinancialAccess,
+    });
+  }
+
+  @Post(':id/product-purchases')
+  @RequirePermissions('partners.partner.create')
+  @ApiOperation({ summary: 'Registra un producto adquirido con capital del socio' })
+  createProductPurchase(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: CreatePartnerProductPurchaseDto,
+    @Req() request: Request,
+  ) {
+    return this.partnersService.createProductPurchase(
+      user,
+      id,
+      dto,
+      requestMeta(request),
+    );
+  }
+
+  @Patch(':id/product-purchases/:purchaseId')
+  @RequirePermissions('partners.partner.update')
+  @ApiOperation({ summary: 'Actualiza un producto adquirido con capital del socio' })
+  updateProductPurchase(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Param('purchaseId') purchaseId: string,
+    @Body() dto: UpdatePartnerProductPurchaseDto,
+    @Req() request: Request,
+  ) {
+    return this.partnersService.updateProductPurchase(
+      user,
+      id,
+      purchaseId,
+      dto,
+      requestMeta(request),
+    );
+  }
+
+  @Delete(':id/product-purchases/:purchaseId')
+  @RequirePermissions('partners.partner.delete')
+  @ApiOperation({ summary: 'Elimina lógicamente una compra de producto del socio' })
+  deleteProductPurchase(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Param('purchaseId') purchaseId: string,
+    @Req() request: Request,
+  ) {
+    return this.partnersService.deleteProductPurchase(
+      user,
+      id,
+      purchaseId,
+      requestMeta(request),
+    );
   }
 
   @Post()
@@ -104,5 +184,16 @@ export class PartnersController {
     @Req() request: Request,
   ) {
     return this.partnersService.changeStatus(user, id, dto.status, requestMeta(request));
+  }
+
+  @Delete(':id')
+  @RequirePermissions('partners.partner.delete')
+  @ApiOperation({ summary: 'Elimina lógicamente un socio' })
+  deletePartner(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Req() request: Request,
+  ) {
+    return this.partnersService.deletePartner(user, id, requestMeta(request));
   }
 }

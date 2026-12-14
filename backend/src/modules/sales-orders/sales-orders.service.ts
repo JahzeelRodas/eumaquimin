@@ -20,7 +20,6 @@ import {
   type PaginatedResult,
 } from '../../common/dto/pagination-query.dto';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
-import { allowedBranchIds } from '../../common/utils/branch-scope.util';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import { ConfirmSalesOrderDto } from './dto/confirm-sales-order.dto';
 import {
@@ -107,14 +106,6 @@ export class SalesOrdersService {
     return user.isSuperAdmin || user.permissions.includes('sales.sale.authorize');
   }
 
-  private assertBranchAccess(user: AuthenticatedUser, branchId: string): void {
-    if (user.isSuperAdmin) return;
-    const branchIds = allowedBranchIds(user) ?? [];
-    if (!branchIds.includes(branchId)) {
-      throw new ForbiddenError('BRANCH_SCOPE_DENIED', 'No tiene acceso a la sucursal de esta operación.');
-    }
-  }
-
   private async resolveSeller(
     user: AuthenticatedUser,
     requestedSellerId?: string,
@@ -143,23 +134,11 @@ export class SalesOrdersService {
       throw new BusinessRuleError('SALES_SELLER_INVALID', 'El vendedor no existe o está inactivo.');
     }
 
-    if (!seller.branches.length) {
-      throw new BusinessRuleError('SALES_SELLER_WITHOUT_BRANCH', 'El vendedor no tiene sucursales asignadas.');
-    }
-
-    if (!user.isSuperAdmin) {
-      const accessible = allowedBranchIds(user) ?? [];
-      if (!seller.branches.some((relation) => accessible.includes(relation.branchId))) {
-        throw new ForbiddenError('SALES_SELLER_SCOPE_DENIED', 'El vendedor no pertenece a ninguna sucursal a la que tenga acceso.');
-      }
-    }
     return seller;
   }
 
   private async validateWarehouse(
-    user: AuthenticatedUser,
     warehouseId: string,
-    sellerBranchIds: string[],
     transaction: Prisma.TransactionClient = this.prisma,
   ) {
     const warehouse = await transaction.warehouse.findUnique({ where: { id: warehouseId } });
@@ -169,10 +148,6 @@ export class SalesOrdersService {
     }
     if (!warehouse.branchId) {
       throw new BusinessRuleError('SALES_WAREHOUSE_WITHOUT_BRANCH', 'Las ventas deben registrarse en un almacén asociado a una sucursal.');
-    }
-    this.assertBranchAccess(user, warehouse.branchId);
-    if (!sellerBranchIds.includes(warehouse.branchId)) {
-      throw new ForbiddenError('SALES_SELLER_WAREHOUSE_BRANCH_MISMATCH', 'El vendedor no está asignado a la sucursal del almacén seleccionado.');
     }
     return warehouse;
   }
@@ -276,6 +251,57 @@ export class SalesOrdersService {
     return variants;
   }
 
+  private calculateItem(item: CreateSalesOrderDto['items'][number]) {
+    const quantity = new Prisma.Decimal(item.quantity);
+    const unitPrice = new Prisma.Decimal(item.unitPrice);
+    const grossExact = quantity.mul(unitPrice);
+    const gross = grossExact.toDecimalPlaces(2);
+
+    let total: Prisma.Decimal;
+    let discountAmount: Prisma.Decimal;
+
+    if (item.discountAmount !== undefined) {
+      discountAmount = new Prisma.Decimal(item.discountAmount).toDecimalPlaces(2);
+      if (discountAmount.greaterThan(gross)) {
+        throw new BusinessRuleError(
+          'SALES_DISCOUNT_EXCEEDS_LINE',
+          'El descuento no puede superar el subtotal de la línea.',
+          {
+            variantId: item.variantId,
+            lineSubtotal: gross.toString(),
+            discountAmount: discountAmount.toString(),
+          },
+        );
+      }
+      total = gross.minus(discountAmount).toDecimalPlaces(2);
+    } else {
+      const legacyDiscountPct = new Prisma.Decimal(item.discountPct ?? 0);
+      const factor = new Prisma.Decimal(100).minus(legacyDiscountPct).div(100);
+      total = grossExact.mul(factor).toDecimalPlaces(2);
+      if (total.lessThan(0)) {
+        throw new BusinessRuleError(
+          'SALES_DISCOUNT_EXCEEDS_LINE',
+          'El descuento no puede superar el subtotal de la línea.',
+          { variantId: item.variantId },
+        );
+      }
+      discountAmount = gross.minus(total).toDecimalPlaces(2);
+    }
+
+    const discountPct = gross.greaterThan(0)
+      ? discountAmount.div(gross).mul(100).toDecimalPlaces(2)
+      : new Prisma.Decimal(0);
+
+    return {
+      variantId: item.variantId,
+      quantity,
+      unitPrice,
+      discountAmount,
+      discountPct,
+      total,
+    };
+  }
+
   private assertMinimumSalePrices(
     items: CreateSalesOrderDto['items'],
     variants: Array<{
@@ -290,10 +316,10 @@ export class SalesOrdersService {
       const variant = byId.get(item.variantId);
       if (!variant?.minSalePrice) continue;
 
-      const unitPrice = new Prisma.Decimal(item.unitPrice);
-      const discountPct = new Prisma.Decimal(item.discountPct ?? 0);
-      const factor = new Prisma.Decimal(100).minus(discountPct).div(100);
-      const effectivePrice = unitPrice.mul(factor).toDecimalPlaces(2);
+      const line = this.calculateItem(item);
+      const effectivePrice = line.quantity.greaterThan(0)
+        ? line.total.div(line.quantity).toDecimalPlaces(2)
+        : line.unitPrice;
 
       if (effectivePrice.lessThan(variant.minSalePrice)) {
         throw new BusinessRuleError(
@@ -312,12 +338,15 @@ export class SalesOrdersService {
 
   private calculateItems(items: CreateSalesOrderDto['items']) {
     const decimalItems = items.map((item) => {
-      const quantity = new Prisma.Decimal(item.quantity);
-      const unitPrice = new Prisma.Decimal(item.unitPrice);
-      const discountPct = new Prisma.Decimal(item.discountPct ?? 0);
-      const factor = new Prisma.Decimal(100).minus(discountPct).div(100);
-      const total = quantity.mul(unitPrice).mul(factor).toDecimalPlaces(2);
-      return { variantId: item.variantId, quantity, unitPrice, discountPct, total };
+      const line = this.calculateItem(item);
+      return {
+        variantId: line.variantId,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice,
+        discountAmount: line.discountAmount,
+        discountPct: line.discountPct,
+        total: line.total,
+      };
     });
     const subtotal = decimalItems.reduce(
       (sum, item) => sum.plus(item.total),
@@ -429,10 +458,6 @@ export class SalesOrdersService {
   }
 
   private assertOrderScope(user: AuthenticatedUser, order: SalesOrderWithRelations): void {
-    if (!order.warehouse.branchId) {
-      throw new ForbiddenError('SALES_ORDER_BRANCH_MISSING', 'La venta no está asociada a una sucursal válida.');
-    }
-    this.assertBranchAccess(user, order.warehouse.branchId);
     if (!this.canManageOtherSellers(user) && order.seller.user.id !== user.id) {
       throw new ForbiddenError('SALES_SELLER_SCOPE_DENIED', 'No tiene autorización para acceder a ventas de otro vendedor.');
     }
@@ -560,25 +585,13 @@ export class SalesOrdersService {
         'Su usuario no tiene un perfil de vendedor activo. Solicite al administrador que lo configure.',
       );
     }
-    if (seller && !seller.branches.length && !isManager) {
-      throw new BusinessRuleError(
-        'SALES_SELLER_WITHOUT_BRANCH',
-        'Su perfil de vendedor no tiene sucursales asignadas.',
-      );
-    }
-
-    const scope = allowedBranchIds(user);
-    const sellerBranchIds = seller?.branches.map((item) => item.branchId) ?? [];
-    const warehouseBranchIds = seller ? sellerBranchIds : scope;
 
     const warehouses = await this.prisma.warehouse.findMany({
       where: {
         isActive: true,
         allowOperations: true,
         isSystem: false,
-        ...(warehouseBranchIds
-          ? { branchId: { in: warehouseBranchIds } }
-          : {}),
+        branchId: { not: null },
       },
       select: {
         id: true,
@@ -586,13 +599,16 @@ export class SalesOrdersService {
         name: true,
         branch: { select: { id: true, code: true, name: true } },
       },
-      orderBy: { code: 'asc' },
+      orderBy: [{ branch: { name: 'asc' } }, { code: 'asc' }],
     });
 
     const statsWhere: Prisma.SalesOrderWhereInput = {
       status: OrderStatus.CONFIRMED,
-      ...(seller ? { sellerId: seller.id } : {}),
-      ...(scope ? { warehouse: { branchId: { in: scope } } } : {}),
+      ...(!isManager
+        ? seller
+          ? { sellerId: seller.id }
+          : { seller: { userId: user.id } }
+        : {}),
     };
     const now = new Date();
     const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -632,19 +648,10 @@ export class SalesOrdersService {
   }
 
   async getReceivables(user: AuthenticatedUser) {
-    const branchIds = allowedBranchIds(user);
-    if (!user.isSuperAdmin && (!branchIds || branchIds.length === 0)) {
-      return {
-        data: [],
-        summary: { totalPending: '0.00', ordersCount: 0, debtorsCount: 0 },
-      };
-    }
-
     const orders = await this.prisma.salesOrder.findMany({
       where: {
         status: OrderStatus.CONFIRMED,
         balanceDue: { gt: 0 },
-        ...(!user.isSuperAdmin ? { warehouse: { branchId: { in: branchIds ?? [] } } } : {}),
         ...(!this.canManageOtherSellers(user) ? { seller: { userId: user.id } } : {}),
       },
       include: salesOrderInclude,
@@ -671,10 +678,6 @@ export class SalesOrdersService {
   }
 
   async findAll(user: AuthenticatedUser, query: SalesOrderQueryDto): Promise<PaginatedResult<SalesOrderWithRelations>> {
-    const branchIds = allowedBranchIds(user);
-    if (!user.isSuperAdmin && (!branchIds || branchIds.length === 0)) {
-      return buildPaginatedResult([], 0, query.page, query.pageSize);
-    }
     const from = query.from ? new Date(query.from) : undefined;
     const to = query.to ? new Date(query.to) : undefined;
     if ((from && Number.isNaN(from.getTime())) || (to && Number.isNaN(to.getTime()))) {
@@ -695,7 +698,6 @@ export class SalesOrdersService {
         { customer: { is: { legalName: { contains: query.search, mode: 'insensitive' } } } },
       ] } : {}),
       ...(from || to ? { orderDate: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
-      ...(!user.isSuperAdmin ? { warehouse: { branchId: { in: branchIds ?? [] } } } : {}),
       ...(!this.canManageOtherSellers(user) ? { seller: { userId: user.id } } : {}),
     };
 
@@ -720,8 +722,7 @@ export class SalesOrdersService {
 
   async create(user: AuthenticatedUser, dto: CreateSalesOrderDto, meta: RequestMeta) {
     const seller = await this.resolveSeller(user, dto.sellerId);
-    const sellerBranchIds = seller.branches.map((branch) => branch.branchId);
-    await this.validateWarehouse(user, dto.warehouseId, sellerBranchIds);
+    await this.validateWarehouse(dto.warehouseId);
     if (!dto.newCustomer) {
       await this.validateCustomer(dto.customerId);
     }
@@ -754,6 +755,7 @@ export class SalesOrdersService {
               quantity: item.quantity,
               unitPrice: item.unitPrice,
               discountPct: item.discountPct,
+              discountAmount: item.discountAmount,
               total: item.total,
             })),
           },
@@ -807,8 +809,8 @@ export class SalesOrdersService {
     }
 
     const nextWarehouseId = dto.warehouseId ?? before.warehouseId;
-    const seller = await this.resolveSeller(user, before.sellerId);
-    await this.validateWarehouse(user, nextWarehouseId, seller.branches.map((branch) => branch.branchId));
+    await this.resolveSeller(user, before.sellerId);
+    await this.validateWarehouse(nextWarehouseId);
     if (dto.customerId !== undefined) await this.validateCustomer(dto.customerId);
     if (dto.items) {
       const variants = await this.validateVariants(dto.items);
@@ -840,6 +842,7 @@ export class SalesOrdersService {
               quantity: item.quantity,
               unitPrice: item.unitPrice,
               discountPct: item.discountPct,
+              discountAmount: item.discountAmount,
               total: item.total,
             })) },
           } : {}),
@@ -888,7 +891,6 @@ export class SalesOrdersService {
       });
       if (!order) throw new NotFoundError('SALES_ORDER_NOT_FOUND', 'La venta solicitada no existe.');
       if (!order.warehouse.branchId) throw new BusinessRuleError('SALES_WAREHOUSE_WITHOUT_BRANCH', 'El almacén no pertenece a una sucursal.');
-      this.assertBranchAccess(user, order.warehouse.branchId);
       if (!this.canManageOtherSellers(user) && order.seller.userId !== user.id) {
         throw new ForbiddenError('SALES_SELLER_SCOPE_DENIED', 'No puede confirmar ventas de otro vendedor.');
       }
@@ -1076,7 +1078,6 @@ export class SalesOrdersService {
       if (!order.warehouse.branchId) {
         throw new BusinessRuleError('SALES_WAREHOUSE_WITHOUT_BRANCH', 'El almacén no pertenece a una sucursal.');
       }
-      this.assertBranchAccess(user, order.warehouse.branchId);
       if (!this.canManageOtherSellers(user) && order.seller.userId !== user.id) {
         throw new ForbiddenError('SALES_SELLER_SCOPE_DENIED', 'No puede registrar abonos de ventas de otro vendedor.');
       }
@@ -1183,10 +1184,6 @@ export class SalesOrdersService {
       throw new BusinessRuleError('SALES_ORDER_NOT_REASSIGNABLE', 'Solo se pueden reasignar ventas en estado DRAFT.');
     }
     const seller = await this.resolveSeller(user, dto.sellerId);
-    const targetBranchIds = seller.branches.map((branch) => branch.branchId);
-    if (!before.warehouse.branchId || !targetBranchIds.includes(before.warehouse.branchId)) {
-      throw new BusinessRuleError('SALES_REASSIGN_BRANCH_MISMATCH', 'El nuevo vendedor debe estar asignado a la sucursal del almacén de la venta.');
-    }
     const changed = await this.prisma.salesOrder.updateMany({
       where: { id, status: OrderStatus.DRAFT },
       data: { sellerId: seller.id },
@@ -1207,15 +1204,10 @@ export class SalesOrdersService {
 
   async findBySeller(user: AuthenticatedUser, sellerId: string, query: SalesOrderQueryDto) {
     const seller = await this.resolveSeller(user, sellerId);
-    const userBranchIds = allowedBranchIds(user);
-    const branchIds = seller.branches
-      .map((branch) => branch.branchId)
-      .filter((branchId) => user.isSuperAdmin || (userBranchIds ?? []).includes(branchId));
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 25;
     const where: Prisma.SalesOrderWhereInput = {
       sellerId: seller.id,
-      warehouse: { branchId: { in: branchIds } },
       ...(query.status ? { status: query.status } : {}),
       ...(query.search ? { OR: [
         { code: { contains: query.search, mode: 'insensitive' } },
@@ -1231,15 +1223,10 @@ export class SalesOrdersService {
 
   async getSellerStats(user: AuthenticatedUser, sellerId: string) {
     const seller = await this.resolveSeller(user, sellerId);
-    const userBranchIds = allowedBranchIds(user);
-    const branchIds = seller.branches
-      .map((branch) => branch.branchId)
-      .filter((branchId) => user.isSuperAdmin || (userBranchIds ?? []).includes(branchId));
     const orders = await this.prisma.salesOrder.findMany({
       where: {
         sellerId: seller.id,
         status: OrderStatus.CONFIRMED,
-        warehouse: { branchId: { in: branchIds } },
       },
       select: { total: true, orderDate: true },
     });

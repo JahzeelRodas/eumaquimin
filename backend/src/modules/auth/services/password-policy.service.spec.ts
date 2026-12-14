@@ -51,6 +51,13 @@ describe('PasswordPolicyService', () => {
     expect(() => service.validate('Clave Segura.2026!', CONTEXT)).toThrow(BusinessRuleError);
   });
 
+  it('permite datos personales en contraseñas temporales generadas', () => {
+    const service = buildService();
+    expect(() =>
+      service.validate('AnaTorres+14/12/2026', CONTEXT, { allowPersonalData: true }),
+    ).not.toThrow();
+  });
+
   it('respeta el mínimo configurado', () => {
     const service = buildService(16);
     expect(() => service.validate('Corta.2026!Abc', CONTEXT)).toThrow(BusinessRuleError);

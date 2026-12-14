@@ -12,11 +12,12 @@ function contextWith(user?: Partial<AuthenticatedUser>): ExecutionContext {
   } as unknown as ExecutionContext;
 }
 
-function buildGuard(required: string[] | undefined): PermissionsGuard {
+function buildGuard(required: string[] | undefined, requiredAny?: string[]): PermissionsGuard {
   const reflector = {
     getAllAndOverride: (key: string) => {
       if (key === 'euma:isPublic') return false;
       if (key === 'euma:permissions') return required;
+      if (key === 'euma:permissionsAny') return requiredAny;
       return undefined;
     },
   } as unknown as Reflector;
@@ -63,5 +64,48 @@ describe('PermissionsGuard', () => {
     expect(() => buildGuard(['audit.log.read']).canActivate(contextWith(undefined))).toThrow(
       UnauthorizedError,
     );
+  });
+
+  it('permite cuando el usuario tiene al menos uno de los permisos alternativos', () => {
+    const user: Partial<AuthenticatedUser> = {
+      id: 'u1',
+      isSuperAdmin: false,
+      permissions: ['sales.sale.pay'],
+    };
+    expect(
+      buildGuard(undefined, ['sales.sale.pay', 'sales.sale.authorize']).canActivate(
+        contextWith(user),
+      ),
+    ).toBe(true);
+  });
+
+  it('rechaza cuando el usuario no tiene ninguno de los permisos alternativos', () => {
+    const user: Partial<AuthenticatedUser> = {
+      id: 'u1',
+      isSuperAdmin: false,
+      permissions: ['sales.sale.read'],
+    };
+    try {
+      buildGuard(undefined, ['sales.sale.pay', 'sales.sale.authorize']).canActivate(
+        contextWith(user),
+      );
+      fail('Debió lanzar ForbiddenError');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ForbiddenError);
+      expect((error as ForbiddenError).details).toEqual({
+        missingPermissions: ['sales.sale.pay', 'sales.sale.authorize'],
+      });
+    }
+  });
+
+  it('sigue exigiendo todos los permisos cuando se declaran como obligatorios', () => {
+    const user: Partial<AuthenticatedUser> = {
+      id: 'u1',
+      isSuperAdmin: false,
+      permissions: ['sales.sale.pay'],
+    };
+    expect(() =>
+      buildGuard(['sales.sale.pay', 'sales.sale.authorize']).canActivate(contextWith(user)),
+    ).toThrow(ForbiddenError);
   });
 });

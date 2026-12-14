@@ -48,6 +48,19 @@ export class CreateSalesOrderItemDto {
   @Min(0)
   @Max(100)
   discountPct?: number;
+
+  @ApiPropertyOptional({
+    example: 1.5,
+    default: 0,
+    minimum: 0,
+    description:
+      'Descuento en bolivianos (BOB) aplicado al subtotal de la línea.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  discountAmount?: number;
 }
 
 export class CreateSalesOrderCustomerDto {

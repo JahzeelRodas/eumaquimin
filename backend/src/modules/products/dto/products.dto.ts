@@ -66,6 +66,15 @@ export class CatalogQueryDto {
   @Transform(transformBooleanQuery)
   @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Incluye el stock disponible de la variante en todas las sucursales.',
+    default: false,
+  })
+  @IsOptional()
+  @Transform(transformBooleanQuery)
+  @IsBoolean()
+  includeStock?: boolean;
 }
 
 export class CreateCategoryDto {
@@ -297,6 +306,12 @@ export class CreateProductDto {
   @IsUUID()
   brandId?: string | null;
 
+  @ApiPropertyOptional({ format: 'uuid', nullable: true, description: 'Proveedor principal' })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsUUID()
+  supplierId?: string | null;
+
   @ApiProperty({ format: 'uuid' })
   @IsUUID()
   unitOfMeasureId!: string;
@@ -346,6 +361,15 @@ export class CreateProductDto {
   @Max(1000)
   profitMarginPct?: number;
 
+  @ApiPropertyOptional({
+    description: 'Ganancia por unidad en bolivianos (BOB).',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  profitAmount?: number;
+
   @ApiPropertyOptional()
   @IsOptional()
   @Type(() => Number)
@@ -387,6 +411,12 @@ export class UpdateProductDto {
   @IsUUID()
   brandId?: string | null;
 
+  @ApiPropertyOptional({ format: 'uuid', nullable: true, description: 'Proveedor principal' })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsUUID()
+  supplierId?: string | null;
+
   @ApiPropertyOptional({ format: 'uuid' })
   @IsOptional()
   @IsUUID()
@@ -424,6 +454,15 @@ export class UpdateProductDto {
   @Min(0)
   @Max(1000)
   profitMarginPct?: number;
+
+  @ApiPropertyOptional({
+    description: 'Ganancia por unidad en bolivianos (BOB).',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  profitAmount?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -489,6 +528,16 @@ export class CreateVariantDto {
   @Max(1000)
   profitMarginPct?: number;
 
+  @ApiPropertyOptional({
+    example: 1.5,
+    description: 'Ganancia por unidad en bolivianos (BOB).',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  profitAmount?: number;
+
   @ApiPropertyOptional({ example: 65 })
   @IsOptional()
   @Type(() => Number)
@@ -540,6 +589,15 @@ export class UpdateVariantDto {
   @Min(0)
   @Max(1000)
   profitMarginPct?: number;
+
+  @ApiPropertyOptional({
+    description: 'Ganancia por unidad en bolivianos (BOB).',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  profitAmount?: number;
 
   @ApiPropertyOptional()
   @IsOptional()

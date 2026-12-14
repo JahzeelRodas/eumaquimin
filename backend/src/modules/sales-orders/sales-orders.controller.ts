@@ -19,7 +19,10 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
-import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
+import {
+  RequireAnyPermissions,
+  RequirePermissions,
+} from '../../common/decorators/require-permissions.decorator';
 import { Idempotent } from '../../common/decorators/idempotent.decorator';
 import { requestMeta } from '../../common/utils/request-meta.util';
 import { CancelSalesOrderDto } from './dto/cancel-sales-order.dto';
@@ -132,7 +135,7 @@ export class SalesOrdersController {
   }
 
   @Post(':id/confirm')
-  @RequirePermissions('sales.sale.authorize')
+  @RequireAnyPermissions('sales.sale.pay', 'sales.sale.authorize')
   @Idempotent('sales.order.confirm')
   @ApiOperation({
     summary: 'Confirmar venta, registrar pago total o a cuenta (Efectivo/QR) y descontar inventario.',
@@ -147,7 +150,7 @@ export class SalesOrdersController {
   }
 
   @Post(':id/payments')
-  @RequirePermissions('sales.sale.authorize')
+  @RequireAnyPermissions('sales.sale.pay', 'sales.sale.authorize')
   @Idempotent('sales.order.payment')
   @ApiOperation({
     summary: 'Registrar un abono o pago completo sobre una venta confirmada con saldo pendiente.',

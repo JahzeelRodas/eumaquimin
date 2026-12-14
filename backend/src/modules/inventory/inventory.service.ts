@@ -59,6 +59,14 @@ export interface StockView {
   updatedAt: Date;
 }
 
+export interface LowStockSummary {
+  threshold: number;
+  count: number;
+  items: StockView[];
+}
+
+const LOW_STOCK_THRESHOLD = 5;
+
 @Injectable()
 export class InventoryService {
   constructor(
@@ -70,9 +78,66 @@ export class InventoryService {
     user: AuthenticatedUser,
     query: InventoryStockQueryDto,
   ): Promise<PaginatedResult<StockView>> {
+    const where = this.buildStockWhere(user, query);
+    if (!where) {
+      return buildPaginatedResult([], 0, query.page, query.pageSize);
+    }
+
+    const [rows, total] = await this.prisma.$transaction([
+      this.prisma.warehouseStock.findMany({
+        where,
+        include: stockInclude,
+        orderBy: [
+          { warehouse: { code: 'asc' } },
+          { variant: { sku: 'asc' } },
+        ],
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+      }),
+      this.prisma.warehouseStock.count({ where }),
+    ]);
+
+    return buildPaginatedResult(
+      rows.map((row) => this.toView(row)),
+      total,
+      query.page,
+      query.pageSize,
+    );
+  }
+
+  async findLowStock(
+    user: AuthenticatedUser,
+    query: InventoryStockQueryDto,
+  ): Promise<LowStockSummary> {
+    const where = this.buildStockWhere(user, query);
+    if (!where) {
+      return { threshold: LOW_STOCK_THRESHOLD, count: 0, items: [] };
+    }
+
+    const rows = await this.prisma.warehouseStock.findMany({
+      where,
+      include: stockInclude,
+    });
+
+    const items = rows
+      .map((row) => this.toView(row))
+      .filter((row) => Number(row.available) < LOW_STOCK_THRESHOLD)
+      .sort((a, b) => Number(a.available) - Number(b.available));
+
+    return {
+      threshold: LOW_STOCK_THRESHOLD,
+      count: items.length,
+      items: items.slice(0, 25),
+    };
+  }
+
+  private buildStockWhere(
+    user: AuthenticatedUser,
+    query: InventoryStockQueryDto,
+  ): Prisma.WarehouseStockWhereInput | null {
     const scope = allowedBranchIds(user);
     if (!user.isSuperAdmin && (!scope || scope.length === 0)) {
-      return buildPaginatedResult([], 0, query.page, query.pageSize);
+      return null;
     }
 
     const warehouseFilter: Prisma.WarehouseWhereInput = {
@@ -81,7 +146,7 @@ export class InventoryService {
       ...(query.warehouseId ? { id: query.warehouseId } : {}),
     };
 
-    const where: Prisma.WarehouseStockWhereInput = {
+    return {
       warehouse: warehouseFilter,
       ...(query.variantId ? { variantId: query.variantId } : {}),
       ...(query.productId ? { variant: { productId: query.productId } } : {}),
@@ -106,27 +171,6 @@ export class InventoryService {
           }
         : {}),
     };
-
-    const [rows, total] = await this.prisma.$transaction([
-      this.prisma.warehouseStock.findMany({
-        where,
-        include: stockInclude,
-        orderBy: [
-          { warehouse: { code: 'asc' } },
-          { variant: { sku: 'asc' } },
-        ],
-        skip: (query.page - 1) * query.pageSize,
-        take: query.pageSize,
-      }),
-      this.prisma.warehouseStock.count({ where }),
-    ]);
-
-    return buildPaginatedResult(
-      rows.map((row) => this.toView(row)),
-      total,
-      query.page,
-      query.pageSize,
-    );
   }
 
   private async resolveTargetVariant(
@@ -216,6 +260,9 @@ export class InventoryService {
         ...(product.profitMarginPct === null || product.profitMarginPct === undefined
           ? {}
           : { profitMarginPct: product.profitMarginPct }),
+        ...(product.profitAmount === null || product.profitAmount === undefined
+          ? {}
+          : { profitAmount: product.profitAmount }),
         ...(product.salePrice === null || product.salePrice === undefined
           ? {}
           : { salePrice: product.salePrice }),

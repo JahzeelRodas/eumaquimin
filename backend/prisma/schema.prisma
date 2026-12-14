@@ -210,16 +210,17 @@ model User {
   updatedSettings              SystemSetting[]
 
   // Relaciones de catálogo e inventario
-  createdProducts            Product[]           @relation("ProductCreatedBy")
-  createdInventoryMovements  InventoryMovement[] @relation("InventoryMovementCreatedBy")
-  approvedInventoryMovements InventoryMovement[] @relation("InventoryMovementApprovedBy")
-  createdInventoryTransfers  InventoryTransfer[] @relation("InventoryTransferCreatedBy")
-  receivedInventoryTransfers InventoryTransfer[] @relation("InventoryTransferReceivedBy")
-  createdInventoryCounts     InventoryCount[]    @relation("InventoryCountCreatedBy")
-  approvedInventoryCounts    InventoryCount[]    @relation("InventoryCountApprovedBy")
-  createdSalesOrders         SalesOrder[]        @relation("SalesOrderCreatedBy")
-  salesOrderPayments         SalesOrderPayment[] @relation("SalesOrderPaymentReceivedBy")
-  createdSellerPayouts       SellerPayout[]      @relation("SellerPayoutCreatedBy")
+  createdProducts            Product[]                @relation("ProductCreatedBy")
+  createdInventoryMovements  InventoryMovement[]      @relation("InventoryMovementCreatedBy")
+  approvedInventoryMovements InventoryMovement[]      @relation("InventoryMovementApprovedBy")
+  createdInventoryTransfers  InventoryTransfer[]      @relation("InventoryTransferCreatedBy")
+  receivedInventoryTransfers InventoryTransfer[]      @relation("InventoryTransferReceivedBy")
+  createdInventoryCounts     InventoryCount[]         @relation("InventoryCountCreatedBy")
+  approvedInventoryCounts    InventoryCount[]         @relation("InventoryCountApprovedBy")
+  createdSalesOrders         SalesOrder[]             @relation("SalesOrderCreatedBy")
+  salesOrderPayments         SalesOrderPayment[]      @relation("SalesOrderPaymentReceivedBy")
+  createdSellerPayouts       SellerPayout[]           @relation("SellerPayoutCreatedBy")
+  createdPartnerPurchases    PartnerProductPurchase[] @relation("PartnerProductPurchaseCreatedBy")
 
   @@index([status])
   @@index([deletedAt])
@@ -470,6 +471,7 @@ model Partner {
 
   participationHistory PartnerParticipationHistory[]
   capitalMovements     CapitalMovement[]
+  productPurchases     PartnerProductPurchase[]
 
   @@index([status])
   @@index([deletedAt])
@@ -493,6 +495,44 @@ model PartnerParticipationHistory {
   @@index([partnerId, validFrom])
   @@index([validTo])
   @@map("partner_participation_history")
+}
+
+// ============================================================================
+// FASE 2 - PRODUCTOS ADQUIRIDOS CON CAPITAL DE SOCIOS
+// Permite atribuir compras de productos al capital de cada socio y estimar
+// su ganancia a partir del costo y del precio de venta registrado.
+// ============================================================================
+
+model PartnerProductPurchase {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  partnerId         String    @map("partner_id") @db.Uuid
+  productId         String    @map("product_id") @db.Uuid
+  variantId         String?   @map("variant_id") @db.Uuid
+  supplierId        String?   @map("supplier_id") @db.Uuid
+  quantity          Decimal   @db.Decimal(18, 4)
+  unitCost          Decimal   @map("unit_cost") @db.Decimal(18, 2)
+  totalCost         Decimal   @map("total_cost") @db.Decimal(18, 2)
+  expectedSalePrice Decimal?  @map("expected_sale_price") @db.Decimal(18, 2)
+  purchaseDate      DateTime  @map("purchase_date") @db.Date
+  reference         String?   @db.VarChar(120)
+  notes             String?   @db.Text
+  createdByUserId   String?   @map("created_by_user_id") @db.Uuid
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  partner   Partner         @relation(fields: [partnerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  product   Product         @relation(fields: [productId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  variant   ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  supplier  Supplier?       @relation(fields: [supplierId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  createdBy User?           @relation("PartnerProductPurchaseCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([partnerId, purchaseDate])
+  @@index([productId])
+  @@index([variantId])
+  @@index([supplierId])
+  @@index([deletedAt])
+  @@map("partner_product_purchases")
 }
 
 // ============================================================================
@@ -687,7 +727,9 @@ model Supplier {
   updatedAt DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime?   @map("deleted_at") @db.Timestamptz(6)
 
-  contacts SupplierContact[]
+  contacts         SupplierContact[]
+  products         Product[]
+  partnerPurchases PartnerProductPurchase[]
 
   @@index([status])
   @@index([legalName])
@@ -810,10 +852,12 @@ model Product {
   description     String?       @db.Text
   categoryId      String        @map("category_id") @db.Uuid
   brandId         String?       @map("brand_id") @db.Uuid
+  supplierId      String?       @map("supplier_id") @db.Uuid
   unitOfMeasureId String        @map("unit_of_measure_id") @db.Uuid
   imageUrl        String?       @map("image_url") @db.Text
   purchasePrice   Decimal?      @map("purchase_price") @db.Decimal(18, 2)
   profitMarginPct Decimal?      @map("profit_margin_pct") @db.Decimal(8, 2)
+  profitAmount    Decimal?      @map("profit_amount") @db.Decimal(18, 2)
   salePrice       Decimal?      @map("sale_price") @db.Decimal(18, 2)
   minSalePrice    Decimal?      @map("min_sale_price") @db.Decimal(18, 2)
   branchId        String?       @map("branch_id") @db.Uuid
@@ -827,13 +871,16 @@ model Product {
 
   category      Category      @relation(fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   brand         Brand?        @relation(fields: [brandId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  supplier      Supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   unitOfMeasure UnitOfMeasure @relation(fields: [unitOfMeasureId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   createdBy     User?         @relation("ProductCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
-  variants ProductVariant[]
+  variants         ProductVariant[]
+  partnerPurchases PartnerProductPurchase[]
 
   @@index([categoryId])
   @@index([brandId])
+  @@index([supplierId])
   @@index([unitOfMeasureId])
   @@index([name])
   @@index([status, isActive])
@@ -856,6 +903,7 @@ model ProductVariant {
   unitOfMeasureId String    @map("unit_of_measure_id") @db.Uuid
   purchasePrice   Decimal?  @map("purchase_price") @db.Decimal(18, 2)
   profitMarginPct Decimal?  @map("profit_margin_pct") @db.Decimal(8, 2)
+  profitAmount    Decimal?  @map("profit_amount") @db.Decimal(18, 2)
   salePrice       Decimal?  @map("sale_price") @db.Decimal(18, 2)
   minSalePrice    Decimal?  @map("min_sale_price") @db.Decimal(18, 2)
   isDefault       Boolean   @default(false) @map("is_default")
@@ -873,6 +921,7 @@ model ProductVariant {
   transferItems      InventoryTransferItem[]
   countItems         InventoryCountItem[]
   salesOrderItems    SalesOrderItem[]
+  partnerPurchases   PartnerProductPurchase[]
 
   @@index([productId])
   @@index([unitOfMeasureId])
@@ -1079,20 +1128,20 @@ model InventoryCountItem {
 // ============================================================================
 
 model SellerPayout {
-  id               String         @id @default(uuid(7)) @db.Uuid
-  code             String         @unique @db.VarChar(40)
-  sellerId         String         @map("seller_id") @db.Uuid
+  id               String           @id @default(uuid(7)) @db.Uuid
+  code             String           @unique @db.VarChar(40)
+  sellerId         String           @map("seller_id") @db.Uuid
   periodType       PayoutPeriodType @map("period_type")
-  periodStart      DateTime       @map("period_start") @db.Timestamptz(6)
-  periodEnd        DateTime       @map("period_end") @db.Timestamptz(6)
-  commissionPct    Decimal        @map("commission_pct") @db.Decimal(6, 2)
-  salesTotal       Decimal        @map("sales_total") @db.Decimal(18, 2)
-  commissionAmount Decimal        @map("commission_amount") @db.Decimal(18, 2)
-  paymentMethod    PaymentMethod  @map("payment_method")
-  reference        String?        @db.VarChar(120)
-  notes            String?        @db.Text
-  createdByUserId  String         @map("created_by_user_id") @db.Uuid
-  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  periodStart      DateTime         @map("period_start") @db.Timestamptz(6)
+  periodEnd        DateTime         @map("period_end") @db.Timestamptz(6)
+  commissionPct    Decimal          @map("commission_pct") @db.Decimal(6, 2)
+  salesTotal       Decimal          @map("sales_total") @db.Decimal(18, 2)
+  commissionAmount Decimal          @map("commission_amount") @db.Decimal(18, 2)
+  paymentMethod    PaymentMethod    @map("payment_method")
+  reference        String?          @db.VarChar(120)
+  notes            String?          @db.Text
+  createdByUserId  String           @map("created_by_user_id") @db.Uuid
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
 
   seller    Seller       @relation(fields: [sellerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   createdBy User         @relation("SellerPayoutCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
@@ -1154,14 +1203,15 @@ model SalesOrder {
 }
 
 model SalesOrderItem {
-  id           String   @id @default(uuid(7)) @db.Uuid
-  salesOrderId String   @map("sales_order_id") @db.Uuid
-  variantId    String   @map("variant_id") @db.Uuid
-  quantity     Decimal  @db.Decimal(18, 4)
-  unitPrice    Decimal  @map("unit_price") @db.Decimal(18, 2)
-  discountPct  Decimal  @default(0) @map("discount_pct") @db.Decimal(5, 2)
-  total        Decimal  @db.Decimal(18, 2)
-  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  id             String   @id @default(uuid(7)) @db.Uuid
+  salesOrderId   String   @map("sales_order_id") @db.Uuid
+  variantId      String   @map("variant_id") @db.Uuid
+  quantity       Decimal  @db.Decimal(18, 4)
+  unitPrice      Decimal  @map("unit_price") @db.Decimal(18, 2)
+  discountPct    Decimal  @default(0) @map("discount_pct") @db.Decimal(5, 2)
+  discountAmount Decimal  @default(0) @map("discount_amount") @db.Decimal(18, 2)
+  total          Decimal  @db.Decimal(18, 2)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   salesOrder SalesOrder         @relation(fields: [salesOrderId], references: [id], onDelete: Cascade, onUpdate: Cascade)
   variant    ProductVariant     @relation(fields: [variantId], references: [id], onDelete: Restrict, onUpdate: Cascade)

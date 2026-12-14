@@ -3,7 +3,6 @@ import {
   NotFoundError,
 } from '../../common/exceptions/app-error';
 import { buildPaginatedResult } from '../../common/dto/pagination-query.dto';
-import type { PaginatedResult } from '../../common/dto/pagination-query.dto';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { PrismaService } from '../../database/prisma.service';
@@ -37,6 +36,96 @@ export class ProductsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
   ) {}
+
+  private roundMoney(value: number): number {
+    return Math.round((value + Number.EPSILON) * 100) / 100;
+  }
+
+  /**
+   * Resuelve los precios de un producto o variante a partir de la ganancia
+   * en bolivianos. Se conserva `profitMarginPct` (calculado) por
+   * compatibilidad con integraciones y datos históricos.
+   */
+  private resolvePricing(params: {
+    purchasePrice?: number;
+    profitAmount?: number;
+    profitMarginPct?: number;
+    current?: {
+      purchasePrice?: Prisma.Decimal | null;
+      profitAmount?: Prisma.Decimal | null;
+      profitMarginPct?: Prisma.Decimal | null;
+    };
+  }): {
+    purchasePrice?: number;
+    profitAmount?: number;
+    profitMarginPct?: number;
+    salePrice?: number;
+  } {
+    const current = params.current ?? {};
+    const priceTouched =
+      params.purchasePrice !== undefined ||
+      params.profitAmount !== undefined ||
+      params.profitMarginPct !== undefined;
+
+    if (!priceTouched) return {};
+
+    const purchasePrice =
+      params.purchasePrice !== undefined
+        ? params.purchasePrice
+        : current.purchasePrice !== null && current.purchasePrice !== undefined
+          ? Number(current.purchasePrice)
+          : undefined;
+
+    let profitAmount: number | undefined;
+    let profitMarginPct: number | undefined;
+
+    if (params.profitAmount !== undefined) {
+      profitAmount = this.roundMoney(params.profitAmount);
+      profitMarginPct =
+        purchasePrice !== undefined && purchasePrice > 0
+          ? this.roundMoney((profitAmount / purchasePrice) * 100)
+          : current.profitMarginPct !== null &&
+              current.profitMarginPct !== undefined
+            ? Number(current.profitMarginPct)
+            : undefined;
+    } else if (params.profitMarginPct !== undefined) {
+      profitMarginPct = params.profitMarginPct;
+      profitAmount =
+        purchasePrice !== undefined
+          ? this.roundMoney((purchasePrice * profitMarginPct) / 100)
+          : undefined;
+    } else if (
+      current.profitAmount !== null &&
+      current.profitAmount !== undefined
+    ) {
+      profitAmount = Number(current.profitAmount);
+      profitMarginPct =
+        purchasePrice !== undefined && purchasePrice > 0
+          ? this.roundMoney((profitAmount / purchasePrice) * 100)
+          : undefined;
+    } else if (
+      current.profitMarginPct !== null &&
+      current.profitMarginPct !== undefined
+    ) {
+      profitMarginPct = Number(current.profitMarginPct);
+      profitAmount =
+        purchasePrice !== undefined
+          ? this.roundMoney((purchasePrice * profitMarginPct) / 100)
+          : undefined;
+    }
+
+    const salePrice =
+      purchasePrice !== undefined
+        ? this.roundMoney(purchasePrice + (profitAmount ?? 0))
+        : undefined;
+
+    return {
+      ...(params.purchasePrice !== undefined ? { purchasePrice } : {}),
+      ...(profitAmount !== undefined ? { profitAmount } : {}),
+      ...(profitMarginPct !== undefined ? { profitMarginPct } : {}),
+      ...(salePrice !== undefined ? { salePrice } : {}),
+    };
+  }
 
   // ===========================================================================
   // CATEGORÍAS
@@ -1107,6 +1196,14 @@ export class ProductsService {
                 name: true,
               },
             },
+            supplier: {
+              select: {
+                id: true,
+                legalName: true,
+                taxId: true,
+                status: true,
+              },
+            },
             unitOfMeasure: {
               select: {
                 id: true,
@@ -1129,6 +1226,40 @@ export class ProductsService {
                   },
                 },
                 barcodes: true,
+                ...(query.includeStock
+                  ? {
+                      stocks: {
+                        where: {
+                          warehouse: {
+                            isActive: true,
+                            allowOperations: true,
+                            isSystem: false,
+                            branchId: { not: null },
+                          },
+                        },
+                        select: {
+                          warehouseId: true,
+                          quantity: true,
+                          reservedQuantity: true,
+                          warehouse: {
+                            select: {
+                              id: true,
+                              code: true,
+                              name: true,
+                              branchId: true,
+                              branch: {
+                                select: {
+                                  id: true,
+                                  code: true,
+                                  name: true,
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    }
+                  : {}),
               },
               orderBy: [
                 {
@@ -1172,6 +1303,7 @@ export class ProductsService {
         include: {
           category: true,
           brand: true,
+          supplier: true,
           unitOfMeasure: true,
           variants: {
             where: {
@@ -1264,6 +1396,9 @@ export class ProductsService {
         ...(product.profitMarginPct === null || product.profitMarginPct === undefined
           ? {}
           : { profitMarginPct: product.profitMarginPct }),
+        ...(product.profitAmount === null || product.profitAmount === undefined
+          ? {}
+          : { profitAmount: product.profitAmount }),
         ...(product.salePrice === null || product.salePrice === undefined
           ? {}
           : { salePrice: product.salePrice }),
@@ -1295,6 +1430,12 @@ export class ProductsService {
       );
     }
 
+    if (dto.supplierId) {
+      await this.assertSupplierActive(
+        dto.supplierId,
+      );
+    }
+
     const hasVariants = Boolean(dto.hasVariants);
     const initialStockValue =
       !hasVariants &&
@@ -1303,15 +1444,11 @@ export class ProductsService {
         ? Number(dto.initialStock)
         : 0;
 
-    const computedSalePrice =
-      dto.purchasePrice !== undefined
-        ? Number(
-            (
-              dto.purchasePrice *
-              (1 + (dto.profitMarginPct ?? 0) / 100)
-            ).toFixed(2),
-          )
-        : undefined;
+    const pricing = this.resolvePricing({
+      purchasePrice: dto.purchasePrice,
+      profitAmount: dto.profitAmount,
+      profitMarginPct: dto.profitMarginPct,
+    });
 
     const row = await this.prisma.$transaction(async (tx) => {
       const requestedCode = dto.code?.trim().toUpperCase();
@@ -1343,6 +1480,8 @@ export class ProductsService {
             dto.categoryId,
           brandId:
             dto.brandId ?? null,
+          supplierId:
+            dto.supplierId ?? null,
           unitOfMeasureId:
             dto.unitOfMeasureId,
           branchId:
@@ -1351,20 +1490,25 @@ export class ProductsService {
             dto.warehouseId ?? null,
           imageUrl:
             dto.imageUrl ?? null,
-          ...(dto.purchasePrice === undefined
+          ...(pricing.purchasePrice === undefined
             ? {}
             : {
-                purchasePrice: new Prisma.Decimal(dto.purchasePrice),
+                purchasePrice: new Prisma.Decimal(pricing.purchasePrice),
               }),
-          ...(dto.profitMarginPct === undefined
+          ...(pricing.profitMarginPct === undefined
             ? {}
             : {
-                profitMarginPct: new Prisma.Decimal(dto.profitMarginPct),
+                profitMarginPct: new Prisma.Decimal(pricing.profitMarginPct),
               }),
-          ...(computedSalePrice === undefined
+          ...(pricing.profitAmount === undefined
             ? {}
             : {
-                salePrice: new Prisma.Decimal(computedSalePrice),
+                profitAmount: new Prisma.Decimal(pricing.profitAmount),
+              }),
+          ...(pricing.salePrice === undefined
+            ? {}
+            : {
+                salePrice: new Prisma.Decimal(pricing.salePrice),
               }),
           ...(dto.minSalePrice === undefined
             ? {}
@@ -1445,6 +1589,7 @@ export class ProductsService {
         include: {
           category: true,
           brand: true,
+          supplier: true,
           unitOfMeasure: true,
           variants: {
             where: {
@@ -1499,6 +1644,19 @@ export class ProductsService {
       );
     }
 
+    if (dto.supplierId) {
+      await this.assertSupplierActive(
+        dto.supplierId,
+      );
+    }
+
+    const pricing = this.resolvePricing({
+      purchasePrice: dto.purchasePrice,
+      profitAmount: dto.profitAmount,
+      profitMarginPct: dto.profitMarginPct,
+      current: before,
+    });
+
     const row =
       await this.prisma.product.update({
         where: {
@@ -1532,11 +1690,48 @@ export class ProductsService {
                   dto.brandId,
               }),
 
+          ...(dto.supplierId === undefined
+            ? {}
+            : {
+                supplierId:
+                  dto.supplierId,
+              }),
+
           ...(dto.unitOfMeasureId === undefined
             ? {}
             : {
                 unitOfMeasureId:
                   dto.unitOfMeasureId,
+              }),
+
+          ...(pricing.purchasePrice === undefined
+            ? {}
+            : {
+                purchasePrice: new Prisma.Decimal(pricing.purchasePrice),
+              }),
+
+          ...(pricing.profitMarginPct === undefined
+            ? {}
+            : {
+                profitMarginPct: new Prisma.Decimal(pricing.profitMarginPct),
+              }),
+
+          ...(pricing.profitAmount === undefined
+            ? {}
+            : {
+                profitAmount: new Prisma.Decimal(pricing.profitAmount),
+              }),
+
+          ...(pricing.salePrice === undefined
+            ? {}
+            : {
+                salePrice: new Prisma.Decimal(pricing.salePrice),
+              }),
+
+          ...(dto.minSalePrice === undefined
+            ? {}
+            : {
+                minSalePrice: new Prisma.Decimal(dto.minSalePrice),
               }),
 
           ...(dto.isActive === undefined
@@ -1554,9 +1749,68 @@ export class ProductsService {
         include: {
           category: true,
           brand: true,
+          supplier: true,
           unitOfMeasure: true,
         },
       });
+
+    const pricingTouched =
+      dto.purchasePrice !== undefined ||
+      dto.profitAmount !== undefined ||
+      dto.profitMarginPct !== undefined ||
+      dto.minSalePrice !== undefined;
+
+    if (pricingTouched) {
+      const otherVariants = await this.prisma.productVariant.count({
+        where: {
+          productId: id,
+          deletedAt: null,
+          isDefault: false,
+        },
+      });
+
+      // En productos sin variantes los precios se editan a nivel de producto;
+      // se replica en la variante predeterminada para que el POS use los
+      // mismos valores.
+      if (otherVariants === 0) {
+        await this.prisma.productVariant.updateMany({
+          where: {
+            productId: id,
+            deletedAt: null,
+            isDefault: true,
+          },
+          data: {
+            ...(pricing.purchasePrice === undefined
+              ? {}
+              : {
+                  purchasePrice: new Prisma.Decimal(pricing.purchasePrice),
+                }),
+            ...(pricing.profitMarginPct === undefined
+              ? {}
+              : {
+                  profitMarginPct: new Prisma.Decimal(
+                    pricing.profitMarginPct,
+                  ),
+                }),
+            ...(pricing.profitAmount === undefined
+              ? {}
+              : {
+                  profitAmount: new Prisma.Decimal(pricing.profitAmount),
+                }),
+            ...(pricing.salePrice === undefined
+              ? {}
+              : {
+                  salePrice: new Prisma.Decimal(pricing.salePrice),
+                }),
+            ...(dto.minSalePrice === undefined
+              ? {}
+              : {
+                  minSalePrice: new Prisma.Decimal(dto.minSalePrice),
+                }),
+          },
+        });
+      }
+    }
 
     await this.recordAudit(
       user,
@@ -1747,15 +2001,11 @@ export class ProductsService {
       dto.unitOfMeasureId,
     );
 
-    const computedSalePrice =
-      dto.purchasePrice !== undefined
-        ? Number(
-            (
-              dto.purchasePrice *
-              (1 + (dto.profitMarginPct ?? 0) / 100)
-            ).toFixed(2),
-          )
-        : undefined;
+    const pricing = this.resolvePricing({
+      purchasePrice: dto.purchasePrice,
+      profitAmount: dto.profitAmount,
+      profitMarginPct: dto.profitMarginPct,
+    });
 
     const isVariantActive = dto.isActive ?? true;
 
@@ -1784,20 +2034,25 @@ export class ProductsService {
                   {}) as Prisma.InputJsonValue,
               unitOfMeasureId:
                 dto.unitOfMeasureId,
-              ...(dto.purchasePrice === undefined
+              ...(pricing.purchasePrice === undefined
                 ? {}
                 : {
-                    purchasePrice: new Prisma.Decimal(dto.purchasePrice),
+                    purchasePrice: new Prisma.Decimal(pricing.purchasePrice),
                   }),
-              ...(dto.profitMarginPct === undefined
+              ...(pricing.profitMarginPct === undefined
                 ? {}
                 : {
-                    profitMarginPct: new Prisma.Decimal(dto.profitMarginPct),
+                    profitMarginPct: new Prisma.Decimal(pricing.profitMarginPct),
                   }),
-              ...(computedSalePrice === undefined
+              ...(pricing.profitAmount === undefined
                 ? {}
                 : {
-                    salePrice: new Prisma.Decimal(computedSalePrice),
+                    profitAmount: new Prisma.Decimal(pricing.profitAmount),
+                  }),
+              ...(pricing.salePrice === undefined
+                ? {}
+                : {
+                    salePrice: new Prisma.Decimal(pricing.salePrice),
                   }),
               ...(dto.minSalePrice === undefined
                 ? {}
@@ -1870,32 +2125,12 @@ export class ProductsService {
       );
     }
 
-    const effectivePurchasePrice =
-      dto.purchasePrice !== undefined
-        ? dto.purchasePrice
-        : before.purchasePrice !== null && before.purchasePrice !== undefined
-          ? Number(before.purchasePrice)
-          : undefined;
-
-    const effectiveMarginPct =
-      dto.profitMarginPct !== undefined
-        ? dto.profitMarginPct
-        : before.profitMarginPct !== null && before.profitMarginPct !== undefined
-          ? Number(before.profitMarginPct)
-          : 0;
-
-    const shouldRecomputeSalePrice =
-      dto.purchasePrice !== undefined || dto.profitMarginPct !== undefined;
-
-    const computedSalePrice =
-      shouldRecomputeSalePrice && effectivePurchasePrice !== undefined
-        ? Number(
-            (
-              effectivePurchasePrice *
-              (1 + effectiveMarginPct / 100)
-            ).toFixed(2),
-          )
-        : undefined;
+    const pricing = this.resolvePricing({
+      purchasePrice: dto.purchasePrice,
+      profitAmount: dto.profitAmount,
+      profitMarginPct: dto.profitMarginPct,
+      current: before,
+    });
 
     const row =
       await this.prisma.$transaction(
@@ -1938,22 +2173,28 @@ export class ProductsService {
                       dto.unitOfMeasureId,
                   }),
 
-              ...(dto.purchasePrice === undefined
+              ...(pricing.purchasePrice === undefined
                 ? {}
                 : {
-                    purchasePrice: new Prisma.Decimal(dto.purchasePrice),
+                    purchasePrice: new Prisma.Decimal(pricing.purchasePrice),
                   }),
 
-              ...(dto.profitMarginPct === undefined
+              ...(pricing.profitMarginPct === undefined
                 ? {}
                 : {
-                    profitMarginPct: new Prisma.Decimal(dto.profitMarginPct),
+                    profitMarginPct: new Prisma.Decimal(pricing.profitMarginPct),
                   }),
 
-              ...(computedSalePrice === undefined
+              ...(pricing.profitAmount === undefined
                 ? {}
                 : {
-                    salePrice: new Prisma.Decimal(computedSalePrice),
+                    profitAmount: new Prisma.Decimal(pricing.profitAmount),
+                  }),
+
+              ...(pricing.salePrice === undefined
+                ? {}
+                : {
+                    salePrice: new Prisma.Decimal(pricing.salePrice),
                   }),
 
               ...(dto.minSalePrice === undefined
@@ -2235,6 +2476,26 @@ export class ProductsService {
       throw new NotFoundError(
         'BRAND_NOT_FOUND',
         'La marca no existe o está inactiva.',
+      );
+    }
+  }
+
+  private async assertSupplierActive(
+    id: string,
+  ) {
+    const row =
+      await this.prisma.supplier.findFirst({
+        where: {
+          id,
+          deletedAt: null,
+          status: 'ACTIVE',
+        },
+      });
+
+    if (!row) {
+      throw new NotFoundError(
+        'SUPPLIER_NOT_FOUND',
+        'El proveedor no existe o está inactivo.',
       );
     }
   }

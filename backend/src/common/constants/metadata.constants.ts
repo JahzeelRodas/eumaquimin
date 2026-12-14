@@ -3,6 +3,7 @@ export const METADATA_KEYS = {
   isPublic: 'euma:isPublic',
   skipCsrf: 'euma:skipCsrf',
   permissions: 'euma:permissions',
+  permissionsAny: 'euma:permissionsAny',
   idempotent: 'euma:idempotent',
   branchScope: 'euma:branchScope',
   requireDifferentUser: 'euma:requireDifferentUser',
@@ -35,6 +36,7 @@ export const ENTITY_TYPES = {
   employee: 'employee',
   participation: 'participation',
   partner: 'partner',
+  partnerProductPurchase: 'partner_product_purchase',
   role: 'role',
   seller: 'seller',
   setting: 'setting',
@@ -68,8 +70,12 @@ export const PHASE2_AUDIT_ACTIONS = {
 
   partnerCreated: 'partner.created',
   partnerUpdated: 'partner.updated',
+  partnerDeleted: 'partner.deleted',
   partnerStatusChanged: 'partner.status_changed',
   participationUpdated: 'partner.participation.updated',
+  partnerProductPurchaseCreated: 'partner.product_purchase.created',
+  partnerProductPurchaseUpdated: 'partner.product_purchase.updated',
+  partnerProductPurchaseDeleted: 'partner.product_purchase.deleted',
 
   roleCreated: 'role.created',
   roleUpdated: 'role.updated',

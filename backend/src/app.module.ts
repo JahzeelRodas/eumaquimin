@@ -24,6 +24,7 @@ import { BranchesModule } from './modules/branches/branches.module';
 import { CapitalModule } from './modules/capital/capital.module';
 import { ConfigurationModule } from './modules/configuration/configuration.module';
 import { CustomersModule } from './modules/customers/customers.module';
+import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { EmployeesModule } from './modules/employees/employees.module';
 import { HealthModule } from './modules/health/health.module';
 import { IdempotencyInterceptor } from './modules/idempotency/idempotency.interceptor';
@@ -32,6 +33,7 @@ import { InventoryModule } from './modules/inventory/inventory.module';
 import { PartnersModule } from './modules/partners/partners.module';
 import { ProductsModule } from './modules/products/products.module';
 import { RolesModule } from './modules/roles/roles.module';
+import { ReceiptsModule } from './modules/receipts/receipts.module';
 import { SalesOrdersModule } from './modules/sales-orders/sales-orders.module';
 import { SellerPayoutsModule } from './modules/seller-payouts/seller-payouts.module';
 import { SellersModule } from './modules/sellers/sellers.module';
@@ -53,10 +55,12 @@ import { WarehousesModule } from './modules/warehouses/warehouses.module';
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        throttlers: [{
-          ttl: config.get<number>(APP_CONFIG_KEYS.rateLimitTtlMs) ?? 60_000,
-          limit: config.get<number>(APP_CONFIG_KEYS.rateLimitLimit) ?? 300,
-        }],
+        throttlers: [
+          {
+            ttl: config.get<number>(APP_CONFIG_KEYS.rateLimitTtlMs) ?? 60_000,
+            limit: config.get<number>(APP_CONFIG_KEYS.rateLimitLimit) ?? 300,
+          },
+        ],
       }),
     }),
     JwtModule.registerAsync({
@@ -78,8 +82,10 @@ import { WarehousesModule } from './modules/warehouses/warehouses.module';
     InventoryModule,
     SellersModule,
     SellerPayoutsModule,
+    ReceiptsModule,
     SalesOrdersModule,
     CustomersModule,
+    DashboardModule,
     SuppliersModule,
     PartnersModule,
     CapitalModule,
