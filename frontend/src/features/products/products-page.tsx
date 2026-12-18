@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { IScannerControls } from '@zxing/browser';
 
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 import { apiFetch, getErrorMessage } from '@/lib/api-client';
 import { formatCurrency } from '@/lib/format';
 import { usePermissions } from '@/hooks/use-permissions';
@@ -51,6 +52,14 @@ type WarehouseReference = {
   branchId?: string | null;
   isDefault?: boolean;
   isActive: boolean;
+};
+
+type PartnerReference = {
+  id: string;
+  fullName: string;
+  documentType?: string | null;
+  documentNumber?: string | null;
+  status?: string;
 };
 
 type BarcodeItem = {
@@ -84,6 +93,7 @@ type Product = {
   categoryId: string;
   brandId?: string | null;
   unitOfMeasureId: string;
+  partnerId?: string | null;
   imageUrl?: string | null;
   branchId?: string | null;
   warehouseId?: string | null;
@@ -94,6 +104,7 @@ type Product = {
   category?: CatalogReference | null;
   brand?: CatalogReference | null;
   unitOfMeasure?: CatalogReference | null;
+  partner?: PartnerReference | null;
   variants?: ProductVariant[];
   isActive: boolean;
   createdAt?: string;
@@ -123,6 +134,7 @@ type ProductForm = {
   categoryId: string;
   brandId: string;
   unitOfMeasureId: string;
+  partnerId: string;
   imageUrl: string;
   branchId: string;
   warehouseId: string;
@@ -183,6 +195,7 @@ const EMPTY_PRODUCT_FORM: ProductForm = {
   categoryId: '',
   brandId: '',
   unitOfMeasureId: '',
+  partnerId: '',
   branchId: '',
   warehouseId: '',
   hasVariants: false,
@@ -708,7 +721,7 @@ function BarcodeScannerModal({
 
             {starting && !error && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-white">
-                <Loader2 size={26} className="animate-spin" />
+                <Loader2 className="animate-spin" size={26} />
                 Iniciando cámara...
               </div>
             )}
@@ -903,7 +916,7 @@ function ProductImageCaptureModal({
 
             {starting && !error && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-white">
-                <Loader2 size={26} className="animate-spin" />
+                <Loader2 className="animate-spin" size={26} />
                 Iniciando cámara...
               </div>
             )}
@@ -947,6 +960,7 @@ export default function ProductsPage() {
   const canCreateCategory = can('products.category.create');
   const canCreateBrand = can('products.brand.create');
   const canCreateUnit = can('products.uom.create');
+  const canReadPartner = can('partners.partner.read');
   const canReadBranch = can('branches.branch.read');
   const canReadWarehouse = can('warehouses.warehouse.read');
   const canReadVariants = can('products.variant.read');
@@ -959,6 +973,7 @@ export default function ProductsPage() {
   const [categories, setCategories] = useState<CatalogReference[]>([]);
   const [brands, setBrands] = useState<CatalogReference[]>([]);
   const [units, setUnits] = useState<CatalogReference[]>([]);
+  const [partners, setPartners] = useState<PartnerReference[]>([]);
   const [branches, setBranches] = useState<BranchReference[]>([]);
   const [warehouses, setWarehouses] = useState<WarehouseReference[]>([]);
 
@@ -1021,6 +1036,19 @@ export default function ProductsPage() {
     [units],
   );
 
+  const activePartners = useMemo(
+    () => partners.filter((item) => !item.status || item.status === 'ACTIVE'),
+    [partners],
+  );
+
+  const partnerMap = useMemo(() => {
+    const map = new Map<string, PartnerReference>();
+    for (const item of partners) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [partners]);
+
   const activeBranches = useMemo(
     () => branches.filter((item) => item.isActive),
     [branches],
@@ -1067,6 +1095,7 @@ export default function ProductsPage() {
         categoryResponse,
         brandResponse,
         unitResponse,
+        partnerResponse,
         branchResponse,
         warehouseResponse,
       ] = await Promise.all([
@@ -1079,6 +1108,11 @@ export default function ProductsPage() {
         apiFetch<unknown>('/units?page=1&pageSize=100&isActive=true', {
           skipAuthRefresh: true,
         }),
+        canReadPartner
+          ? apiFetch<unknown>('/partners?page=1&pageSize=100&status=ACTIVE', {
+              skipAuthRefresh: true,
+            })
+          : Promise.resolve([]),
         canReadBranch
           ? apiFetch<unknown>('/branches?page=1&pageSize=100&isActive=true', {
               skipAuthRefresh: true,
@@ -1094,6 +1128,7 @@ export default function ProductsPage() {
       setCategories(normalizeList<CatalogReference>(categoryResponse).rows);
       setBrands(normalizeList<CatalogReference>(brandResponse).rows);
       setUnits(normalizeList<CatalogReference>(unitResponse).rows);
+      setPartners(normalizeList<PartnerReference>(partnerResponse).rows);
       setBranches(normalizeList<BranchReference>(branchResponse).rows);
       setWarehouses(normalizeList<WarehouseReference>(warehouseResponse).rows);
     } catch (err) {
@@ -1101,7 +1136,7 @@ export default function ProductsPage() {
     } finally {
       setReferencesLoading(false);
     }
-  }, [canReadBranch, canReadWarehouse]);
+  }, [canReadPartner, canReadBranch, canReadWarehouse]);
 
   const loadProducts = useCallback(async () => {
     setLoading(true);
@@ -1148,6 +1183,14 @@ export default function ProductsPage() {
     setPage(1);
   }, [search, statusFilter]);
 
+  function resolvePartnerName(product: Product): string {
+    if (product.partner?.fullName) return product.partner.fullName;
+    if (product.partnerId) {
+      return partnerMap.get(product.partnerId)?.fullName ?? 'Socio asignado';
+    }
+    return '—';
+  }
+
   function openCreateProduct() {
     const defaultBranchId = activeBranches[0]?.id ?? '';
     const branchWarehouses = warehouses.filter(
@@ -1183,6 +1226,7 @@ export default function ProductsPage() {
       categoryId: product.categoryId,
       brandId: product.brandId ?? '',
       unitOfMeasureId: product.unitOfMeasureId,
+      partnerId: product.partnerId ?? product.partner?.id ?? '',
       branchId: product.branchId ?? '',
       warehouseId: product.warehouseId ?? '',
       hasVariants,
@@ -1512,6 +1556,7 @@ export default function ProductsPage() {
             categoryId: productForm.categoryId,
             brandId: productForm.brandId || null,
             unitOfMeasureId: productForm.unitOfMeasureId,
+            partnerId: productForm.partnerId || null,
             imageUrl: productForm.imageUrl || null,
             ...pricePayload,
             isActive: productForm.isActive,
@@ -1529,6 +1574,7 @@ export default function ProductsPage() {
             categoryId: productForm.categoryId,
             brandId: productForm.brandId || null,
             unitOfMeasureId: productForm.unitOfMeasureId,
+            ...(productForm.partnerId ? { partnerId: productForm.partnerId } : {}),
             imageUrl: productForm.imageUrl || undefined,
             ...(productForm.branchId ? { branchId: productForm.branchId } : {}),
             ...(productForm.warehouseId
@@ -1614,7 +1660,9 @@ export default function ProductsPage() {
   }
 
   async function openProductDetail(product: Product) {
-    setSelectedProduct(product);
+    setSelectedProduct((current) =>
+      current?.id === product.id ? { ...current, ...product } : product,
+    );
     setDetailLoading(true);
     setDetailError('');
 
@@ -2070,16 +2118,28 @@ export default function ProductsPage() {
             </h1>
           </div>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Administra el catálogo, sus variantes y códigos de barras.
+            Administra el catálogo, socios asignados, variantes y códigos de barras.
           </p>
         </div>
 
-        {canCreate && (
-          <button type="button" onClick={openCreateProduct} className={primaryButton}>
-            <Plus size={17} />
-            Nuevo producto
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <ExportExcelButton
+            path="/products/export"
+            params={{
+              search: search.trim() || undefined,
+              isActive:
+                statusFilter === 'all' ? undefined : statusFilter === 'active',
+            }}
+            fallbackFilename="productos.xlsx"
+          />
+
+          {canCreate && (
+            <button type="button" onClick={openCreateProduct} className={primaryButton}>
+              <Plus size={17} />
+              Nuevo producto
+            </button>
+          )}
+        </div>
       </div>
 
       {notice && (
@@ -2099,7 +2159,7 @@ export default function ProductsPage() {
 
       {error && (
         <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
-          <AlertCircle size={17} className="mt-0.5 shrink-0" />
+          <AlertCircle className="mt-0.5 shrink-0" size={17} />
           <span>{error}</span>
           <button
             type="button"
@@ -2114,9 +2174,9 @@ export default function ProductsPage() {
 
       {referenceError && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
-          <AlertCircle size={17} className="mt-0.5 shrink-0" />
+          <AlertCircle className="mt-0.5 shrink-0" size={17} />
           <span>
-            No se pudieron cargar todas las referencias (categorías, marcas, unidades, sucursales o almacenes): {referenceError}
+            No se pudieron cargar todas las referencias (categorías, marcas, unidades, socios, sucursales o almacenes): {referenceError}
           </span>
           <button
             type="button"
@@ -2131,10 +2191,7 @@ export default function ProductsPage() {
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-950">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
           <div className="relative min-w-0 flex-1">
-            <Search
-              size={18}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-            />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
@@ -2163,10 +2220,7 @@ export default function ProductsPage() {
             disabled={loading || referencesLoading}
             className={secondaryButton}
           >
-            <RefreshCw
-              size={16}
-              className={loading ? 'animate-spin' : ''}
-            />
+            <RefreshCw className={loading ? 'animate-spin' : ''} size={16} />
             Actualizar
           </button>
         </div>
@@ -2193,7 +2247,7 @@ export default function ProductsPage() {
           </div>
         ) : error && products.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-            <AlertCircle size={32} className="text-red-500" />
+            <AlertCircle className="text-red-500" size={32} />
             <p className="mt-3 font-medium text-slate-800 dark:text-slate-200">
               No se pudo cargar el catálogo
             </p>
@@ -2209,7 +2263,7 @@ export default function ProductsPage() {
         ) : products.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
             <div className="rounded-full bg-slate-100 p-4 dark:bg-slate-800">
-              <Box size={28} className="text-slate-500" />
+              <Box className="text-slate-500" size={28} />
             </div>
             <h3 className="mt-4 font-semibold text-slate-900 dark:text-slate-100">
               No hay productos registrados
@@ -2233,12 +2287,13 @@ export default function ProductsPage() {
         ) : (
           <>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[980px] text-left text-sm">
+              <table className="w-full min-w-[1100px] text-left text-sm">
                 <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-400">
                   <tr>
                     <th className="px-5 py-3 font-semibold">Producto</th>
                     <th className="px-5 py-3 font-semibold">Categoría</th>
                     <th className="px-5 py-3 font-semibold">Marca</th>
+                    <th className="px-5 py-3 font-semibold">Socio</th>
                     <th className="px-5 py-3 font-semibold">Unidad</th>
                     <th className="px-5 py-3 font-semibold">Precio venta</th>
                     <th className="px-5 py-3 font-semibold">Variantes</th>
@@ -2257,19 +2312,15 @@ export default function ProductsPage() {
                           <div className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-900">
                             {product.imageUrl ? (
                               <NextImage
-                                src={product.imageUrl}
                                 alt={product.name}
-                                width={44}
-                                height={44}
-                                unoptimized
                                 className="h-full w-full object-cover"
+                                height={44}
+                                src={product.imageUrl}
+                                unoptimized
+                                width={44}
                               />
                             ) : (
-                              <ImagePlus
-                                size={18}
-                                className="text-slate-400"
-                                aria-hidden
-                              />
+                              <ImagePlus aria-hidden className="text-slate-400" size={18} />
                             )}
                           </div>
                           <div className="min-w-0">
@@ -2287,6 +2338,9 @@ export default function ProductsPage() {
                       </td>
                       <td className="px-5 py-4 text-slate-600 dark:text-slate-300">
                         {product.brand?.name ?? '—'}
+                      </td>
+                      <td className="px-5 py-4 text-slate-600 dark:text-slate-300">
+                        {resolvePartnerName(product)}
                       </td>
                       <td className="px-5 py-4 text-slate-600 dark:text-slate-300">
                         {product.unitOfMeasure?.symbol ??
@@ -2385,9 +2439,9 @@ export default function ProductsPage() {
 
       {productModalOpen && (
         <Modal
-          title={editingProduct ? 'Editar producto' : 'Nuevo producto'}
           description="Completa la información general del producto."
           onClose={() => setProductModalOpen(false)}
+          title={editingProduct ? 'Editar producto' : 'Nuevo producto'}
           wide
         >
           <form onSubmit={saveProduct} className="space-y-5">
@@ -2490,6 +2544,40 @@ export default function ProductsPage() {
                     </button>
                   )}
                 </div>
+              </Field>
+
+              <Field label="Socio">
+                <select
+                  value={productForm.partnerId}
+                  onChange={(event) =>
+                    setProductForm((form) => ({
+                      ...form,
+                      partnerId: event.target.value,
+                    }))
+                  }
+                  disabled={referencesLoading || !canReadPartner}
+                  className={`${inputClass} min-w-0`}
+                >
+                  <option value="">
+                    {!canReadPartner
+                      ? 'Sin permiso para ver socios'
+                      : 'Sin socio asignado'}
+                  </option>
+                  {activePartners.map((partner) => (
+                    <option key={partner.id} value={partner.id}>
+                      {partner.fullName}
+                      {partner.documentNumber ? ` (${partner.documentNumber})` : ''}
+                    </option>
+                  ))}
+                  {editingProduct?.partnerId &&
+                    !activePartners.some(
+                      (item) => item.id === editingProduct.partnerId,
+                    ) && (
+                      <option value={editingProduct.partnerId}>
+                        {editingProduct.partner?.fullName ?? 'Socio actual'} (inactivo)
+                      </option>
+                    )}
+                </select>
               </Field>
 
               <Field label="Unidad de medida" required>
@@ -2604,10 +2692,7 @@ export default function ProductsPage() {
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {!productForm.hasVariants && (
                   <>
-                    <Field
-                      label="Precio de compra"
-                      required={!editingProduct}
-                    >
+                    <Field label="Precio de compra" required={!editingProduct}>
                       <input
                         type="number"
                         min={0}
@@ -2849,7 +2934,7 @@ export default function ProductsPage() {
                     className={primaryButton}
                   >
                     {quickSaving && (
-                      <Loader2 size={16} className="animate-spin" />
+                      <Loader2 className="animate-spin" size={16} />
                     )}
                     Crear y seleccionar
                   </button>
@@ -2882,26 +2967,19 @@ export default function ProductsPage() {
                 <div className="relative flex h-28 w-28 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-dashed border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-slate-900">
                   {productForm.imageUrl ? (
                     <NextImage
-                      src={productForm.imageUrl}
                       alt="Vista previa del producto"
-                      width={112}
-                      height={112}
-                      unoptimized
                       className="h-full w-full object-cover"
+                      height={112}
+                      src={productForm.imageUrl}
+                      unoptimized
+                      width={112}
                     />
                   ) : (
-                    <ImagePlus
-                      size={30}
-                      className="text-slate-400"
-                      aria-hidden
-                    />
+                    <ImagePlus aria-hidden className="text-slate-400" size={30} />
                   )}
                   {imageProcessing && (
                     <div className="absolute inset-0 flex items-center justify-center bg-white/70 dark:bg-slate-950/70">
-                      <Loader2
-                        size={22}
-                        className="animate-spin text-blue-700 dark:text-blue-400"
-                      />
+                      <Loader2 className="animate-spin text-blue-700 dark:text-blue-400" size={22} />
                     </div>
                   )}
                 </div>
@@ -2968,10 +3046,7 @@ export default function ProductsPage() {
                 <Field label="Código de barras">
                   <div className="flex flex-col gap-2 sm:flex-row">
                     <div className="relative min-w-0 flex-1">
-                      <Barcode
-                        size={17}
-                        className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
-                      />
+                      <Barcode className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={17} />
                       <input
                         maxLength={120}
                         value={productForm.barcode}
@@ -3053,7 +3128,7 @@ export default function ProductsPage() {
                 disabled={saving || referencesLoading}
                 className={primaryButton}
               >
-                {saving && <Loader2 size={16} className="animate-spin" />}
+                {saving && <Loader2 className="animate-spin" size={16} />}
                 {editingProduct ? 'Guardar cambios' : 'Crear producto'}
               </button>
             </div>
@@ -3063,12 +3138,12 @@ export default function ProductsPage() {
 
       {selectedProduct && (
         <Modal
-          title={selectedProduct.name}
           description={`Código: ${selectedProduct.code} · Variantes y códigos de barras`}
           onClose={() => {
             setSelectedProduct(null);
             setDetailError('');
           }}
+          title={selectedProduct.name}
           wide
         >
           <div className="space-y-5">
@@ -3078,7 +3153,7 @@ export default function ProductsPage() {
               </div>
             )}
 
-            <div className="grid gap-3 rounded-lg bg-slate-50 p-4 sm:grid-cols-3 dark:bg-slate-900">
+            <div className="grid gap-3 rounded-lg bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-4 dark:bg-slate-900">
               <div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">Categoría</p>
                 <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
@@ -3089,6 +3164,12 @@ export default function ProductsPage() {
                 <p className="text-xs text-slate-500 dark:text-slate-400">Marca</p>
                 <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
                   {selectedProduct.brand?.name ?? 'Sin marca'}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Socio</p>
+                <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  {resolvePartnerName(selectedProduct)}
                 </p>
               </div>
               <div>
@@ -3157,7 +3238,7 @@ export default function ProductsPage() {
 
             {detailLoading ? (
               <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
-                <Loader2 size={18} className="animate-spin" />
+                <Loader2 className="animate-spin" size={18} />
                 Cargando información...
               </div>
             ) : !canReadVariants ? (
@@ -3344,9 +3425,9 @@ export default function ProductsPage() {
 
       {variantModalOpen && selectedProduct && (
         <Modal
-          title={editingVariant ? 'Editar variante' : 'Nueva variante'}
           description={`Producto: ${selectedProduct.name} (${selectedProduct.code})`}
           onClose={() => setVariantModalOpen(false)}
+          title={editingVariant ? 'Editar variante' : 'Nueva variante'}
         >
           <form onSubmit={saveVariant} className="space-y-4">
             {!editingVariant && (
@@ -3785,7 +3866,7 @@ export default function ProductsPage() {
                 }
                 className={primaryButton}
               >
-                {saving && <Loader2 size={16} className="animate-spin" />}
+                {saving && <Loader2 className="animate-spin" size={16} />}
                 {editingVariant
                   ? 'Guardar cambios'
                   : variantForm.mode === 'batch'
@@ -3799,9 +3880,9 @@ export default function ProductsPage() {
 
       {barcodeVariant && (
         <Modal
-          title="Agregar código de barras"
           description={`Variante: ${barcodeVariant.name} · SKU: ${barcodeVariant.sku}`}
           onClose={() => setBarcodeVariant(null)}
+          title="Agregar código de barras"
         >
           <form onSubmit={saveBarcode} className="space-y-4">
             <Field label="Código de barras" required>
@@ -3868,7 +3949,7 @@ export default function ProductsPage() {
                 Cancelar
               </button>
               <button type="submit" disabled={saving} className={primaryButton}>
-                {saving && <Loader2 size={16} className="animate-spin" />}
+                {saving && <Loader2 className="animate-spin" size={16} />}
                 Registrar código
               </button>
             </div>

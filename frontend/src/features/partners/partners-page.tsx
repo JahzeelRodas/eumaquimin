@@ -1,15 +1,17 @@
 'use client';
-
 import {
   AlertTriangle,
+  ArrowDownLeft,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  FileSpreadsheet,
   HandCoins,
   Loader2,
   Package,
   Pencil,
   Plus,
+  Receipt,
   RefreshCw,
   Search,
   ShoppingBag,
@@ -33,6 +35,7 @@ import { toast } from 'sonner';
 
 import { EmptyState } from '@/components/shared/empty-state';
 import { ErrorState } from '@/components/shared/error-state';
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 import { ForbiddenState } from '@/components/shared/forbidden-state';
 import { PageSkeleton, TableSkeleton } from '@/components/shared/loading-state';
 import { PageHeader } from '@/components/shared/page-header';
@@ -62,21 +65,31 @@ import { usePermissions } from '@/hooks/use-permissions';
 import { apiFetch, buildQuery, getErrorMessage } from '@/lib/api-client';
 import { formatCurrency, formatDate, formatNumber } from '@/lib/format';
 import type {
+  CreatePartnerSettlementPayload,
+  CreatePartnerWithdrawalPayload,
   Partner,
   PartnerGlobalSummary,
   PartnerList,
+  PartnerPaymentMethod,
+  PartnerPeriodSalesReport,
+  PartnerPeriodType,
   PartnerProductPurchase,
   PartnerProductPurchaseList,
   PartnerPurchaseProduct,
   PartnerPurchaseProductVariant,
   PartnerPurchaseSummary,
+  PartnerSettlementList,
+  PartnerSettlementView,
   PartnerStatus,
+  PartnerWithdrawalList,
+  PartnerWithdrawalView,
   PurchaseForm,
   SupplierOption,
 } from '@/types/partners';
 
 const PAGE_SIZE = 15;
 const PURCHASE_PAGE_SIZE = 8;
+const OPERATIONS_PAGE_SIZE = 8;
 
 const selectClass =
   'h-10 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60';
@@ -103,6 +116,31 @@ const EMPTY_PARTNER_FORM: PartnerFormState = {
   notes: '',
 };
 
+type OperationsTab = 'sales' | 'settlements' | 'withdrawals';
+
+type PeriodFormState = {
+  periodType: PartnerPeriodType;
+  anchorDate: string;
+  from: string;
+  to: string;
+  sharePct: string;
+};
+
+type SettlementFormState = {
+  paymentMethod: PartnerPaymentMethod;
+  reference: string;
+  notes: string;
+};
+
+type WithdrawalFormState = {
+  amount: string;
+  reason: string;
+  withdrawalDate: string;
+  paymentMethod: PartnerPaymentMethod;
+  reference: string;
+  notes: string;
+};
+
 function todayInputValue(): string {
   const now = new Date();
   return new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
@@ -119,6 +157,36 @@ function emptyPurchaseForm(): PurchaseForm {
     unitCost: '',
     expectedSalePrice: '',
     purchaseDate: todayInputValue(),
+    reference: '',
+    notes: '',
+  };
+}
+
+function emptyPeriodForm(): PeriodFormState {
+  const today = todayInputValue();
+  return {
+    periodType: 'DAY',
+    anchorDate: today,
+    from: today,
+    to: today,
+    sharePct: '100',
+  };
+}
+
+function emptySettlementForm(): SettlementFormState {
+  return {
+    paymentMethod: 'CASH',
+    reference: '',
+    notes: '',
+  };
+}
+
+function emptyWithdrawalForm(): WithdrawalFormState {
+  return {
+    amount: '',
+    reason: '',
+    withdrawalDate: todayInputValue(),
+    paymentMethod: 'CASH',
     reference: '',
     notes: '',
   };
@@ -144,6 +212,34 @@ function formatPercent(value: number | string | null | undefined): string {
     return typeof value === 'string' && value.trim() ? value : '—';
   }
   return `${formatNumber(Math.round(parsed * 100) / 100)} %`;
+}
+
+function formatPeriodLabel(periodType: string): string {
+  switch (periodType) {
+    case 'DAY':
+      return 'Día';
+    case 'WEEK':
+      return 'Semana';
+    case 'MONTH':
+      return 'Mes';
+    case 'CUSTOM':
+      return 'Personalizado';
+    default:
+      return periodType;
+  }
+}
+
+function formatPaymentMethodLabel(method: string): string {
+  switch (method) {
+    case 'CASH':
+      return 'Efectivo';
+    case 'QR':
+      return 'QR';
+    case 'TRANSFER':
+      return 'Transferencia';
+    default:
+      return method;
+  }
 }
 
 function listFromPayload<T>(payload: unknown): T[] {
@@ -227,6 +323,7 @@ export function PartnersPage(): JSX.Element {
   const canCreate = can('partners.partner.create');
   const canUpdate = can('partners.partner.update');
   const canDelete = can('partners.partner.delete');
+  const canAuthorize = can('partners.partner.authorize');
   const canReadProducts = can('products.product.read');
   const canReadSuppliers = can('suppliers.supplier.read');
 
@@ -287,6 +384,50 @@ export function PartnersPage(): JSX.Element {
   );
   const [catalogSuppliers, setCatalogSuppliers] = useState<SupplierOption[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
+
+  // Modal de Ventas del período, Liquidaciones y Retiros
+  const [operationsPartner, setOperationsPartner] = useState<Partner | null>(
+    null,
+  );
+  const [operationsOpen, setOperationsOpen] = useState(false);
+  const [operationsTab, setOperationsTab] = useState<OperationsTab>('sales');
+  const [periodForm, setPeriodForm] = useState<PeriodFormState>(emptyPeriodForm);
+  const [periodReport, setPeriodReport] =
+    useState<PartnerPeriodSalesReport | null>(null);
+  const [periodLoading, setPeriodLoading] = useState(false);
+  const [periodError, setPeriodError] = useState<unknown>(null);
+
+  const [settlementForm, setSettlementForm] = useState<SettlementFormState>(
+    emptySettlementForm,
+  );
+  const [settlementSaving, setSettlementSaving] = useState(false);
+  const [settlementFormError, setSettlementFormError] = useState('');
+  const [settlements, setSettlements] = useState<PartnerSettlementView[]>([]);
+  const [settlementsMeta, setSettlementsMeta] = useState({
+    page: 1,
+    pageSize: OPERATIONS_PAGE_SIZE,
+    total: 0,
+    totalPages: 0,
+  });
+  const [settlementsPage, setSettlementsPage] = useState(1);
+  const [settlementsLoading, setSettlementsLoading] = useState(false);
+  const [settlementsError, setSettlementsError] = useState<unknown>(null);
+
+  const [withdrawalForm, setWithdrawalForm] = useState<WithdrawalFormState>(
+    emptyWithdrawalForm,
+  );
+  const [withdrawalSaving, setWithdrawalSaving] = useState(false);
+  const [withdrawalFormError, setWithdrawalFormError] = useState('');
+  const [withdrawals, setWithdrawals] = useState<PartnerWithdrawalView[]>([]);
+  const [withdrawalsMeta, setWithdrawalsMeta] = useState({
+    page: 1,
+    pageSize: OPERATIONS_PAGE_SIZE,
+    total: 0,
+    totalPages: 0,
+  });
+  const [withdrawalsPage, setWithdrawalsPage] = useState(1);
+  const [withdrawalsLoading, setWithdrawalsLoading] = useState(false);
+  const [withdrawalsError, setWithdrawalsError] = useState<unknown>(null);
 
   const loadPartners = useCallback(async () => {
     setLoading(true);
@@ -412,6 +553,104 @@ export function PartnersPage(): JSX.Element {
     debouncedPurchaseSearch,
     loadPurchases,
   ]);
+
+  const buildPeriodQueryString = useCallback((state: PeriodFormState): string => {
+    const sharePct = toNumber(state.sharePct);
+    return buildQuery({
+      periodType: state.periodType,
+      anchorDate:
+        state.periodType !== 'CUSTOM' ? state.anchorDate || undefined : undefined,
+      from: state.periodType === 'CUSTOM' ? state.from || undefined : undefined,
+      to: state.periodType === 'CUSTOM' ? state.to || undefined : undefined,
+      sharePct: sharePct !== null ? sharePct : undefined,
+    });
+  }, []);
+
+  const loadPeriodSales = useCallback(
+    async (partnerId: string, state: PeriodFormState) => {
+      setPeriodLoading(true);
+      setPeriodError(null);
+      try {
+        const query = buildPeriodQueryString(state);
+        const result = await apiFetch<PartnerPeriodSalesReport>(
+          `/partners/${partnerId}/product-sales${query}`,
+        );
+        setPeriodReport(result);
+      } catch (loadError) {
+        setPeriodError(loadError);
+        setPeriodReport(null);
+      } finally {
+        setPeriodLoading(false);
+      }
+    },
+    [buildPeriodQueryString],
+  );
+
+  const loadSettlements = useCallback(
+    async (partnerId: string, targetPage: number) => {
+      setSettlementsLoading(true);
+      setSettlementsError(null);
+      try {
+        const query = buildQuery({
+          page: targetPage,
+          pageSize: OPERATIONS_PAGE_SIZE,
+        });
+        const result = await apiFetch<PartnerSettlementList>(
+          `/partners/${partnerId}/settlements${query}`,
+        );
+        setSettlements(result.data);
+        setSettlementsMeta(result.meta);
+      } catch (loadError) {
+        setSettlementsError(loadError);
+        setSettlements([]);
+      } finally {
+        setSettlementsLoading(false);
+      }
+    },
+    [],
+  );
+
+  const loadWithdrawals = useCallback(
+    async (partnerId: string, targetPage: number) => {
+      setWithdrawalsLoading(true);
+      setWithdrawalsError(null);
+      try {
+        const query = buildQuery({
+          page: targetPage,
+          pageSize: OPERATIONS_PAGE_SIZE,
+        });
+        const result = await apiFetch<PartnerWithdrawalList>(
+          `/partners/${partnerId}/withdrawals${query}`,
+        );
+        setWithdrawals(result.data);
+        setWithdrawalsMeta(result.meta);
+      } catch (loadError) {
+        setWithdrawalsError(loadError);
+        setWithdrawals([]);
+      } finally {
+        setWithdrawalsLoading(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!operationsOpen || !operationsPartner) return;
+    void loadPeriodSales(operationsPartner.id, periodForm);
+    void loadSettlements(operationsPartner.id, settlementsPage);
+    void loadWithdrawals(operationsPartner.id, withdrawalsPage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [operationsOpen, operationsPartner?.id]);
+
+  useEffect(() => {
+    if (!operationsOpen || !operationsPartner) return;
+    void loadSettlements(operationsPartner.id, settlementsPage);
+  }, [operationsOpen, operationsPartner, settlementsPage, loadSettlements]);
+
+  useEffect(() => {
+    if (!operationsOpen || !operationsPartner) return;
+    void loadWithdrawals(operationsPartner.id, withdrawalsPage);
+  }, [operationsOpen, operationsPartner, withdrawalsPage, loadWithdrawals]);
 
   const selectedCatalogProduct = useMemo(
     () => catalogProducts.find((product) => product.id === purchaseForm.productId),
@@ -765,14 +1004,154 @@ export function PartnersPage(): JSX.Element {
     }
   }
 
+  function openOperations(partner: Partner, tab: OperationsTab = 'sales'): void {
+    setOperationsPartner(partner);
+    setOperationsTab(tab);
+    setPeriodForm(emptyPeriodForm());
+    setSettlementForm(emptySettlementForm());
+    setSettlementFormError('');
+    setWithdrawalForm(emptyWithdrawalForm());
+    setWithdrawalFormError('');
+    setSettlementsPage(1);
+    setWithdrawalsPage(1);
+    setPeriodError(null);
+    setOperationsOpen(true);
+  }
+
+  function closeOperations(): void {
+    if (settlementSaving || withdrawalSaving) return;
+    setOperationsOpen(false);
+    setOperationsPartner(null);
+    setPeriodReport(null);
+    setSettlements([]);
+    setWithdrawals([]);
+  }
+
+  async function handlePeriodSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!operationsPartner) return;
+
+    if (periodForm.periodType === 'CUSTOM' && (!periodForm.from || !periodForm.to)) {
+      setPeriodError(
+        new Error('Selecciona las fechas "Desde" y "Hasta" para el período personalizado.'),
+      );
+      return;
+    }
+
+    await loadPeriodSales(operationsPartner.id, periodForm);
+  }
+
+  async function handleSettlementSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!operationsPartner) return;
+
+    if (periodForm.periodType === 'CUSTOM' && (!periodForm.from || !periodForm.to)) {
+      setSettlementFormError(
+        'Define las fechas "Desde" y "Hasta" del período personalizado antes de liquidar.',
+      );
+      return;
+    }
+
+    const sharePct = toNumber(periodForm.sharePct);
+    const payload: CreatePartnerSettlementPayload = {
+      periodType: periodForm.periodType,
+      anchorDate:
+        periodForm.periodType !== 'CUSTOM'
+          ? periodForm.anchorDate || undefined
+          : undefined,
+      from: periodForm.periodType === 'CUSTOM' ? periodForm.from : undefined,
+      to: periodForm.periodType === 'CUSTOM' ? periodForm.to : undefined,
+      sharePct: sharePct !== null ? sharePct : undefined,
+      paymentMethod: settlementForm.paymentMethod,
+      reference: settlementForm.reference.trim() || undefined,
+      notes: settlementForm.notes.trim() || undefined,
+    };
+
+    setSettlementSaving(true);
+    setSettlementFormError('');
+    try {
+      const created = await apiFetch<PartnerSettlementView>(
+        `/partners/${operationsPartner.id}/settlements`,
+        {
+          method: 'POST',
+          body: payload,
+        },
+      );
+      toast.success(`Liquidación ${created.code} registrada correctamente.`);
+      setSettlementForm(emptySettlementForm());
+      setSettlementsPage(1);
+      await Promise.all([
+        loadSettlements(operationsPartner.id, 1),
+        loadPeriodSales(operationsPartner.id, periodForm),
+      ]);
+    } catch (saveError) {
+      setSettlementFormError(getErrorMessage(saveError));
+    } finally {
+      setSettlementSaving(false);
+    }
+  }
+
+  async function handleWithdrawalSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!operationsPartner) return;
+
+    const amount = toNumber(withdrawalForm.amount);
+    if (amount === null || amount <= 0) {
+      setWithdrawalFormError('Ingresa un monto mayor que cero.');
+      return;
+    }
+    const reason = withdrawalForm.reason.trim();
+    if (!reason) {
+      setWithdrawalFormError('Indica el motivo del retiro.');
+      return;
+    }
+
+    const payload: CreatePartnerWithdrawalPayload = {
+      amount,
+      reason,
+      withdrawalDate: withdrawalForm.withdrawalDate || undefined,
+      paymentMethod: withdrawalForm.paymentMethod,
+      reference: withdrawalForm.reference.trim() || undefined,
+      notes: withdrawalForm.notes.trim() || undefined,
+    };
+
+    setWithdrawalSaving(true);
+    setWithdrawalFormError('');
+    try {
+      await apiFetch(`/partners/${operationsPartner.id}/withdrawals`, {
+        method: 'POST',
+        body: payload,
+      });
+      toast.success('Retiro del socio registrado correctamente.');
+      setWithdrawalForm(emptyWithdrawalForm());
+      setWithdrawalsPage(1);
+      await Promise.all([
+        loadWithdrawals(operationsPartner.id, 1),
+        loadPeriodSales(operationsPartner.id, periodForm),
+      ]);
+    } catch (saveError) {
+      setWithdrawalFormError(getErrorMessage(saveError));
+    } finally {
+      setWithdrawalSaving(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Socios"
-        description="Registra el capital de cada socio, los productos adquiridos y la ganancia estimada de su inversión."
+        description="Registra el capital de cada socio, los productos adquiridos, ventas del período y liquidaciones."
         icon={UsersRound}
         actions={
           <div className="flex flex-wrap gap-2">
+            <ExportExcelButton
+              path="/partners/export"
+              params={{
+                search: debouncedSearch || undefined,
+                status: statusFilter === 'all' ? undefined : statusFilter,
+              }}
+              fallbackFilename="socios.xlsx"
+            />
             <Button
               type="button"
               variant="outline"
@@ -893,7 +1272,7 @@ export function PartnersPage(): JSX.Element {
         <div className="space-y-4">
           <div className="overflow-hidden rounded-xl border border-border bg-card">
             <div className="overflow-x-auto">
-              <Table className="min-w-[1120px]">
+              <Table className="min-w-[1160px]">
                 <TableHeader>
                   <TableRow>
                     <TableHead>Socio</TableHead>
@@ -952,6 +1331,16 @@ export function PartnersPage(): JSX.Element {
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center justify-end gap-1">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => openOperations(partner, 'sales')}
+                              title="Ver ventas del período, liquidaciones y retiros"
+                            >
+                              <Receipt className="size-3.5" aria-hidden />
+                              Ventas / Liquidar
+                            </Button>
                             <Button
                               type="button"
                               variant="outline"
@@ -1051,6 +1440,7 @@ export function PartnersPage(): JSX.Element {
         </div>
       )}
 
+      {/* Modal Crear/Editar Socio */}
       <Dialog
         open={partnerDialogOpen}
         onOpenChange={(open) => {
@@ -1228,6 +1618,7 @@ export function PartnersPage(): JSX.Element {
         </DialogContent>
       </Dialog>
 
+      {/* Modal Compras de Productos del Socio */}
       <Dialog
         open={purchasesOpen}
         onOpenChange={(open) => {
@@ -1703,6 +2094,757 @@ export function PartnersPage(): JSX.Element {
               </div>
             </div>
           )}
+
+          {!canViewFinancial ? (
+            <p className="text-xs text-muted-foreground">
+              Los importes financieros se muestran restringidos según los permisos
+              de tu usuario.
+            </p>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Ventas del Período, Liquidaciones y Retiros */}
+      <Dialog
+        open={operationsOpen}
+        onOpenChange={(open) => {
+          if (!open) closeOperations();
+        }}
+      >
+        <DialogContent className="max-h-[92vh] max-w-6xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              Ventas y liquidaciones · {operationsPartner?.fullName ?? ''}
+            </DialogTitle>
+            <DialogDescription>
+              Consulta las ventas confirmadas de productos asignados al socio
+              (netas de descuento por producto), registra liquidaciones y controla
+              retiros.
+            </DialogDescription>
+          </DialogHeader>
+
+          {/* Selector de Período compartido para Ventas y Liquidación */}
+          <form
+            onSubmit={handlePeriodSubmit}
+            className="grid gap-3 rounded-xl border border-border bg-muted/20 p-4 sm:grid-cols-2 lg:grid-cols-6 lg:items-end"
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="op-period-type">Período</Label>
+              <select
+                id="op-period-type"
+                value={periodForm.periodType}
+                onChange={(event) => {
+                  const nextType = event.target.value as PartnerPeriodType;
+                  setPeriodForm((prev) => ({
+                    ...prev,
+                    periodType: nextType,
+                  }));
+                  if (operationsPartner) {
+                    void loadPeriodSales(operationsPartner.id, {
+                      ...periodForm,
+                      periodType: nextType,
+                    });
+                  }
+                }}
+                className={selectClass}
+              >
+                <option value="DAY">Día</option>
+                <option value="WEEK">Semana</option>
+                <option value="MONTH">Mes</option>
+                <option value="CUSTOM">Personalizado</option>
+              </select>
+            </div>
+
+            {periodForm.periodType === 'CUSTOM' ? (
+              <>
+                <div className="space-y-1.5">
+                  <Label htmlFor="op-from">Desde</Label>
+                  <Input
+                    id="op-from"
+                    type="date"
+                    value={periodForm.from}
+                    onChange={(event) =>
+                      setPeriodForm((prev) => ({
+                        ...prev,
+                        from: event.target.value,
+                      }))
+                    }
+                    required
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="op-to">Hasta</Label>
+                  <Input
+                    id="op-to"
+                    type="date"
+                    value={periodForm.to}
+                    onChange={(event) =>
+                      setPeriodForm((prev) => ({
+                        ...prev,
+                        to: event.target.value,
+                      }))
+                    }
+                    required
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="space-y-1.5 lg:col-span-2">
+                <Label htmlFor="op-anchor-date">Fecha de referencia</Label>
+                <Input
+                  id="op-anchor-date"
+                  type="date"
+                  value={periodForm.anchorDate}
+                  onChange={(event) =>
+                    setPeriodForm((prev) => ({
+                      ...prev,
+                      anchorDate: event.target.value,
+                    }))
+                  }
+                />
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="op-share-pct">% sobre venta</Label>
+              <Input
+                id="op-share-pct"
+                type="number"
+                min={0}
+                max={100}
+                step="0.01"
+                value={periodForm.sharePct}
+                onChange={(event) =>
+                  setPeriodForm((prev) => ({
+                    ...prev,
+                    sharePct: event.target.value,
+                  }))
+                }
+              />
+            </div>
+
+            <Button type="submit" disabled={periodLoading}>
+              {periodLoading ? (
+                <Loader2 className="animate-spin" aria-hidden />
+              ) : (
+                <RefreshCw aria-hidden />
+              )}
+              Consultar
+            </Button>
+          </form>
+
+          {/* Resumen del período */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <p className="text-xs text-muted-foreground">
+                Ventas netas del período
+              </p>
+              <p className="mt-1 text-lg font-semibold">
+                {formatMoney(periodReport?.summary.grossSalesTotal)}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {formatNumber(periodReport?.summary.unitsSold ?? 0)} ud(s) ·{' '}
+                {periodReport?.assignedProductsCount ?? 0} prod. asignado(s)
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <p className="text-xs text-muted-foreground">
+                Monto a pagar ({formatPercent(periodReport?.sharePct ?? 100)})
+              </p>
+              <p className="mt-1 text-lg font-semibold text-success">
+                {formatMoney(periodReport?.summary.payoutAmount)}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Calculado sobre total neto de ítems
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <p className="text-xs text-muted-foreground">
+                Retiros en el período
+              </p>
+              <p className="mt-1 text-lg font-semibold">
+                {formatMoney(periodReport?.summary.withdrawalsTotal)}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {periodReport?.withdrawals.length ?? 0} retiro(s)
+              </p>
+            </div>
+            <div className="rounded-lg border border-border bg-muted/30 p-3">
+              <p className="text-xs text-muted-foreground">
+                Neto tras retiros
+              </p>
+              <p
+                className={
+                  (toNumber(periodReport?.summary.netAfterWithdrawals) ?? 0) < 0
+                    ? 'mt-1 text-lg font-semibold text-destructive'
+                    : 'mt-1 text-lg font-semibold'
+                }
+              >
+                {formatMoney(periodReport?.summary.netAfterWithdrawals)}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {periodReport
+                  ? `${formatDate(periodReport.periodStart)} – ${formatDate(periodReport.periodEnd)}`
+                  : 'Sin rango'}
+              </p>
+            </div>
+          </div>
+
+          {/* Pestañas */}
+          <div className="flex flex-wrap gap-2 border-b border-border pb-2">
+            <Button
+              type="button"
+              variant={operationsTab === 'sales' ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setOperationsTab('sales')}
+            >
+              <FileSpreadsheet className="size-4" aria-hidden />
+              Ventas del período ({periodReport?.items.length ?? 0})
+            </Button>
+            <Button
+              type="button"
+              variant={operationsTab === 'settlements' ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setOperationsTab('settlements')}
+            >
+              <HandCoins className="size-4" aria-hidden />
+              Liquidaciones ({settlementsMeta.total})
+            </Button>
+            <Button
+              type="button"
+              variant={operationsTab === 'withdrawals' ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setOperationsTab('withdrawals')}
+            >
+              <ArrowDownLeft className="size-4" aria-hidden />
+              Retiros ({withdrawalsMeta.total})
+            </Button>
+          </div>
+
+          {/* Pestaña 1: Ventas del Período */}
+          {operationsTab === 'sales' ? (
+            periodError ? (
+              <ErrorState
+                error={periodError}
+                onRetry={() => {
+                  if (operationsPartner) {
+                    void loadPeriodSales(operationsPartner.id, periodForm);
+                  }
+                }}
+              />
+            ) : periodLoading && !periodReport ? (
+              <TableSkeleton rows={4} />
+            ) : !periodReport || periodReport.items.length === 0 ? (
+              <EmptyState
+                icon={FileSpreadsheet}
+                title="Sin ventas confirmadas en el período"
+                description="No hay ventas confirmadas de productos asignados a este socio en el rango seleccionado."
+              />
+            ) : (
+              <div className="overflow-hidden rounded-xl border border-border">
+                <div className="overflow-x-auto">
+                  <Table className="min-w-[980px]">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Orden / Fecha</TableHead>
+                        <TableHead>Producto / SKU</TableHead>
+                        <TableHead className="text-right">Cant.</TableHead>
+                        <TableHead className="text-right">P. Unit.</TableHead>
+                        <TableHead className="text-right">Descuento</TableHead>
+                        <TableHead className="text-right">Neto ítem</TableHead>
+                        <TableHead className="text-right">Monto socio</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {periodReport.items.map((item) => (
+                        <TableRow key={item.saleOrderItemId}>
+                          <TableCell>
+                            <div className="font-medium">{item.orderCode}</div>
+                            <div className="text-xs text-muted-foreground">
+                              {formatDate(item.soldAt)}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className="font-medium">{item.productName}</div>
+                            <div className="text-xs text-muted-foreground">
+                              {item.sku} · {item.productCode}
+                            </div>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {formatNumber(item.quantitySold)}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {formatMoney(item.unitPrice)}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {formatMoney(item.discountAmount)}
+                          </TableCell>
+                          <TableCell className="text-right font-medium">
+                            {formatMoney(item.lineTotal)}
+                          </TableCell>
+                          <TableCell className="text-right font-semibold text-success">
+                            {formatMoney(item.partnerAmount)}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+            )
+          ) : null}
+
+          {/* Pestaña 2: Liquidaciones */}
+          {operationsTab === 'settlements' ? (
+            <div className="space-y-4">
+              {canAuthorize ? (
+                <form
+                  onSubmit={handleSettlementSubmit}
+                  className="space-y-4 rounded-xl border border-primary/30 bg-primary/5 p-4"
+                >
+                  <div>
+                    <h3 className="font-semibold text-foreground">
+                      Registrar liquidación del período (
+                      {formatPeriodLabel(periodForm.periodType)})
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Liquida las ventas confirmadas del período seleccionado con
+                      el porcentaje indicado arriba.
+                    </p>
+                  </div>
+
+                  {settlementFormError ? (
+                    <Alert variant="destructive">
+                      <AlertTriangle aria-hidden />
+                      <AlertTitle>No se pudo liquidar</AlertTitle>
+                      <AlertDescription>{settlementFormError}</AlertDescription>
+                    </Alert>
+                  ) : null}
+
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="settlement-method">Método de pago</Label>
+                      <select
+                        id="settlement-method"
+                        value={settlementForm.paymentMethod}
+                        onChange={(event) =>
+                          setSettlementForm((prev) => ({
+                            ...prev,
+                            paymentMethod: event.target
+                              .value as PartnerPaymentMethod,
+                          }))
+                        }
+                        className={selectClass}
+                      >
+                        <option value="CASH">Efectivo</option>
+                        <option value="QR">QR</option>
+                        <option value="TRANSFER">Transferencia</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="settlement-reference">Referencia</Label>
+                      <Input
+                        id="settlement-reference"
+                        value={settlementForm.reference}
+                        onChange={(event) =>
+                          setSettlementForm((prev) => ({
+                            ...prev,
+                            reference: event.target.value,
+                          }))
+                        }
+                        placeholder="Comprobante, recibo o transferencia"
+                        maxLength={120}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="settlement-notes">Notas</Label>
+                      <Input
+                        id="settlement-notes"
+                        value={settlementForm.notes}
+                        onChange={(event) =>
+                          setSettlementForm((prev) => ({
+                            ...prev,
+                            notes: event.target.value,
+                          }))
+                        }
+                        placeholder="Observaciones opcionales"
+                        maxLength={1000}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <Button type="submit" disabled={settlementSaving}>
+                      {settlementSaving ? (
+                        <Loader2 className="animate-spin" aria-hidden />
+                      ) : (
+                        <HandCoins aria-hidden />
+                      )}
+                      {settlementSaving
+                        ? 'Registrando…'
+                        : 'Registrar liquidación'}
+                    </Button>
+                  </div>
+                </form>
+              ) : null}
+
+              {settlementsError ? (
+                <ErrorState
+                  error={settlementsError}
+                  onRetry={() => {
+                    if (operationsPartner) {
+                      void loadSettlements(operationsPartner.id, settlementsPage);
+                    }
+                  }}
+                />
+              ) : settlementsLoading && settlements.length === 0 ? (
+                <TableSkeleton rows={3} />
+              ) : settlements.length === 0 ? (
+                <EmptyState
+                  icon={HandCoins}
+                  title="Sin liquidaciones registradas"
+                  description="Aún no se han registrado pagos periódicos para este socio."
+                />
+              ) : (
+                <div className="space-y-3">
+                  <div className="overflow-hidden rounded-xl border border-border">
+                    <div className="overflow-x-auto">
+                      <Table className="min-w-[860px]">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Código</TableHead>
+                            <TableHead>Período</TableHead>
+                            <TableHead className="text-right">
+                              Ventas brutas
+                            </TableHead>
+                            <TableHead className="text-right">
+                              Retiros período
+                            </TableHead>
+                            <TableHead className="text-right">
+                              Monto liquidado
+                            </TableHead>
+                            <TableHead>Método</TableHead>
+                            <TableHead>Fecha</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {settlements.map((item) => (
+                            <TableRow key={item.id}>
+                              <TableCell className="font-medium">
+                                {item.code}
+                              </TableCell>
+                              <TableCell>
+                                <div>{formatPeriodLabel(item.periodType)}</div>
+                                <div className="text-xs text-muted-foreground">
+                                  {formatDate(item.periodStart)} –{' '}
+                                  {formatDate(item.periodEnd)}
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-right">
+                                {formatMoney(item.grossSalesTotal)}
+                              </TableCell>
+                              <TableCell className="text-right">
+                                {formatMoney(item.withdrawalsInPeriod)}
+                              </TableCell>
+                              <TableCell className="text-right font-semibold text-success">
+                                {formatMoney(item.payoutAmount)}
+                              </TableCell>
+                              <TableCell>
+                                <div>
+                                  {formatPaymentMethodLabel(item.paymentMethod)}
+                                </div>
+                                {item.reference ? (
+                                  <div className="text-xs text-muted-foreground">
+                                    Ref.: {item.reference}
+                                  </div>
+                                ) : null}
+                              </TableCell>
+                              <TableCell>{formatDate(item.createdAt)}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-sm">
+                    <p className="text-muted-foreground">
+                      Página {settlementsMeta.page} de{' '}
+                      {Math.max(settlementsMeta.totalPages, 1)} ·{' '}
+                      {settlementsMeta.total} liquidación(es)
+                    </p>
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={
+                          settlementsMeta.page <= 1 || settlementsLoading
+                        }
+                        onClick={() =>
+                          setSettlementsPage((current) =>
+                            Math.max(current - 1, 1),
+                          )
+                        }
+                      >
+                        <ChevronLeft className="size-4" aria-hidden />
+                        Anterior
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={
+                          settlementsMeta.page >= settlementsMeta.totalPages ||
+                          settlementsLoading
+                        }
+                        onClick={() =>
+                          setSettlementsPage((current) => current + 1)
+                        }
+                      >
+                        Siguiente
+                        <ChevronRight className="size-4" aria-hidden />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {/* Pestaña 3: Retiros */}
+          {operationsTab === 'withdrawals' ? (
+            <div className="space-y-4">
+              {canUpdate ? (
+                <form
+                  onSubmit={handleWithdrawalSubmit}
+                  className="space-y-4 rounded-xl border border-border bg-muted/20 p-4"
+                >
+                  <div>
+                    <h3 className="font-semibold text-foreground">
+                      Registrar retiro del socio
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Registra entregas o retiros solicitados por el socio.
+                    </p>
+                  </div>
+
+                  {withdrawalFormError ? (
+                    <Alert variant="destructive">
+                      <AlertTriangle aria-hidden />
+                      <AlertTitle>No se pudo registrar</AlertTitle>
+                      <AlertDescription>{withdrawalFormError}</AlertDescription>
+                    </Alert>
+                  ) : null}
+
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="withdrawal-amount">Monto (Bs)</Label>
+                      <Input
+                        id="withdrawal-amount"
+                        type="number"
+                        min={0.01}
+                        step="0.01"
+                        value={withdrawalForm.amount}
+                        onChange={(event) =>
+                          setWithdrawalForm((prev) => ({
+                            ...prev,
+                            amount: event.target.value,
+                          }))
+                        }
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="withdrawal-date">Fecha</Label>
+                      <Input
+                        id="withdrawal-date"
+                        type="date"
+                        value={withdrawalForm.withdrawalDate}
+                        onChange={(event) =>
+                          setWithdrawalForm((prev) => ({
+                            ...prev,
+                            withdrawalDate: event.target.value,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="withdrawal-method">Método</Label>
+                      <select
+                        id="withdrawal-method"
+                        value={withdrawalForm.paymentMethod}
+                        onChange={(event) =>
+                          setWithdrawalForm((prev) => ({
+                            ...prev,
+                            paymentMethod: event.target
+                              .value as PartnerPaymentMethod,
+                          }))
+                        }
+                        className={selectClass}
+                      >
+                        <option value="CASH">Efectivo</option>
+                        <option value="QR">QR</option>
+                        <option value="TRANSFER">Transferencia</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="withdrawal-reference">Referencia</Label>
+                      <Input
+                        id="withdrawal-reference"
+                        value={withdrawalForm.reference}
+                        onChange={(event) =>
+                          setWithdrawalForm((prev) => ({
+                            ...prev,
+                            reference: event.target.value,
+                          }))
+                        }
+                        placeholder="Recibo o comprobante"
+                        maxLength={120}
+                      />
+                    </div>
+                    <div className="space-y-1.5 sm:col-span-2 lg:col-span-4">
+                      <Label htmlFor="withdrawal-reason">Motivo</Label>
+                      <Input
+                        id="withdrawal-reason"
+                        value={withdrawalForm.reason}
+                        onChange={(event) =>
+                          setWithdrawalForm((prev) => ({
+                            ...prev,
+                            reason: event.target.value,
+                          }))
+                        }
+                        placeholder="Motivo o concepto del retiro"
+                        maxLength={500}
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <Button type="submit" disabled={withdrawalSaving}>
+                      {withdrawalSaving ? (
+                        <Loader2 className="animate-spin" aria-hidden />
+                      ) : (
+                        <Plus aria-hidden />
+                      )}
+                      {withdrawalSaving ? 'Guardando…' : 'Registrar retiro'}
+                    </Button>
+                  </div>
+                </form>
+              ) : null}
+
+              {withdrawalsError ? (
+                <ErrorState
+                  error={withdrawalsError}
+                  onRetry={() => {
+                    if (operationsPartner) {
+                      void loadWithdrawals(
+                        operationsPartner.id,
+                        withdrawalsPage,
+                      );
+                    }
+                  }}
+                />
+              ) : withdrawalsLoading && withdrawals.length === 0 ? (
+                <TableSkeleton rows={3} />
+              ) : withdrawals.length === 0 ? (
+                <EmptyState
+                  icon={ArrowDownLeft}
+                  title="Sin retiros registrados"
+                  description="Aún no se han registrado retiros para este socio."
+                />
+              ) : (
+                <div className="space-y-3">
+                  <div className="overflow-hidden rounded-xl border border-border">
+                    <div className="overflow-x-auto">
+                      <Table className="min-w-[780px]">
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Fecha</TableHead>
+                            <TableHead>Motivo</TableHead>
+                            <TableHead>Método</TableHead>
+                            <TableHead className="text-right">Monto</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {withdrawals.map((item) => (
+                            <TableRow key={item.id}>
+                              <TableCell>
+                                {formatDate(item.withdrawalDate)}
+                              </TableCell>
+                              <TableCell>
+                                <div className="font-medium">{item.reason}</div>
+                                {item.notes ? (
+                                  <div className="text-xs text-muted-foreground">
+                                    {item.notes}
+                                  </div>
+                                ) : null}
+                              </TableCell>
+                              <TableCell>
+                                <div>
+                                  {formatPaymentMethodLabel(item.paymentMethod)}
+                                </div>
+                                {item.reference ? (
+                                  <div className="text-xs text-muted-foreground">
+                                    Ref.: {item.reference}
+                                  </div>
+                                ) : null}
+                              </TableCell>
+                              <TableCell className="text-right font-semibold">
+                                {formatMoney(item.amount)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-sm">
+                    <p className="text-muted-foreground">
+                      Página {withdrawalsMeta.page} de{' '}
+                      {Math.max(withdrawalsMeta.totalPages, 1)} ·{' '}
+                      {withdrawalsMeta.total} retiro(s)
+                    </p>
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={
+                          withdrawalsMeta.page <= 1 || withdrawalsLoading
+                        }
+                        onClick={() =>
+                          setWithdrawalsPage((current) =>
+                            Math.max(current - 1, 1),
+                          )
+                        }
+                      >
+                        <ChevronLeft className="size-4" aria-hidden />
+                        Anterior
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={
+                          withdrawalsMeta.page >= withdrawalsMeta.totalPages ||
+                          withdrawalsLoading
+                        }
+                        onClick={() =>
+                          setWithdrawalsPage((current) => current + 1)
+                        }
+                      >
+                        Siguiente
+                        <ChevronRight className="size-4" aria-hidden />
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
 
           {!canViewFinancial ? (
             <p className="text-xs text-muted-foreground">

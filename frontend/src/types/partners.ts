@@ -1,5 +1,9 @@
 export type PartnerStatus = 'ACTIVE' | 'INACTIVE';
 
+export type PartnerPeriodType = 'DAY' | 'WEEK' | 'MONTH' | 'CUSTOM';
+
+export type PartnerPaymentMethod = 'CASH' | 'QR' | 'TRANSFER';
+
 export interface PartnerPurchaseSummary {
   linesCount: number;
   productCount: number;
@@ -143,4 +147,111 @@ export interface PurchaseForm {
   purchaseDate: string;
   reference: string;
   notes: string;
+}
+
+export interface PartnerProductSaleRow {
+  saleOrderItemId: string;
+  salesOrderId: string;
+  orderCode: string;
+  soldAt: string;
+  productId: string;
+  productCode: string;
+  productName: string;
+  variantId: string;
+  sku: string;
+  quantitySold: number;
+  unitPrice: number | string;
+  discountPct: number | string;
+  discountAmount: number | string;
+  lineTotal: number | string;
+  partnerAmount: number | string;
+}
+
+export interface PartnerWithdrawalView {
+  id: string;
+  partnerId: string;
+  amount: number | string;
+  withdrawalDate: string;
+  reason: string;
+  paymentMethod: PartnerPaymentMethod | string;
+  reference: string | null;
+  notes: string | null;
+  createdByUserId: string | null;
+  createdAt: string;
+}
+
+export interface PartnerWithdrawalList {
+  data: PartnerWithdrawalView[];
+  meta: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface PartnerPeriodSalesReport {
+  partnerId: string;
+  partnerName: string;
+  periodType: PartnerPeriodType;
+  periodStart: string;
+  periodEnd: string;
+  sharePct: number;
+  assignedProductsCount: number;
+  summary: {
+    unitsSold: number;
+    grossSalesTotal: number | string;
+    payoutAmount: number | string;
+    withdrawalsTotal: number | string;
+    netAfterWithdrawals: number | string;
+  };
+  items: PartnerProductSaleRow[];
+  withdrawals: PartnerWithdrawalView[];
+}
+
+export interface PartnerSettlementView {
+  id: string;
+  code: string;
+  partnerId: string;
+  periodType: PartnerPeriodType | string;
+  periodStart: string;
+  periodEnd: string;
+  grossSalesTotal: number | string;
+  payoutAmount: number | string;
+  withdrawalsInPeriod: number | string;
+  paymentMethod: PartnerPaymentMethod | string;
+  reference: string | null;
+  notes: string | null;
+  createdByUserId: string | null;
+  createdAt: string;
+}
+
+export interface PartnerSettlementList {
+  data: PartnerSettlementView[];
+  meta: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+  };
+}
+
+export interface CreatePartnerWithdrawalPayload {
+  amount: number;
+  reason: string;
+  withdrawalDate?: string;
+  paymentMethod?: PartnerPaymentMethod;
+  reference?: string;
+  notes?: string;
+}
+
+export interface CreatePartnerSettlementPayload {
+  periodType: PartnerPeriodType;
+  anchorDate?: string;
+  from?: string;
+  to?: string;
+  sharePct?: number;
+  paymentMethod: PartnerPaymentMethod;
+  reference?: string;
+  notes?: string;
 }

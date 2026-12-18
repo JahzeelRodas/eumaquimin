@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 import {
   Dialog,
   DialogContent,
@@ -509,12 +510,20 @@ export function SellersPage() {
           </p>
         </div>
 
-        {canCreate && (
-          <Button onClick={openCreateDialog}>
-            <PlusIcon className="me-2 size-4" aria-hidden />
-            Nuevo vendedor
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <ExportExcelButton
+            path="/sellers/export"
+            params={{ search: search.trim() || undefined }}
+            fallbackFilename="vendedores.xlsx"
+          />
+
+          {canCreate && (
+            <Button onClick={openCreateDialog}>
+              <PlusIcon className="me-2 size-4" aria-hidden />
+              Nuevo vendedor
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Búsqueda */}

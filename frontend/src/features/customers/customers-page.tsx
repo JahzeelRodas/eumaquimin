@@ -7,6 +7,7 @@ import { usePermissions } from '@/hooks/use-permissions';
 import { Table, TableHeader, TableBody, TableRow, TableCell, TableHead } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { EditIcon, DeleteIcon, PlusIcon } from 'lucide-react';
@@ -344,6 +345,12 @@ export function CustomersPage() {
               >
                 Limpiar
               </Button>
+              <ExportExcelButton
+                path="/customers/export"
+                params={{ search: search.trim() || undefined }}
+                fallbackFilename="clientes.xlsx"
+                size="sm"
+              />
             </div>
             <div className="flex gap-2">
               <label className="text-xs text-muted-foreground">Mostrar</label>

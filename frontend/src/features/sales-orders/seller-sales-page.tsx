@@ -8,9 +8,9 @@ import {
   Building2,
   Camera,
   CheckCircle2,
+  Image as ImageIcon,
   ImagePlus,
   Loader2,
-  Maximize2,
   Minus,
   Plus,
   Printer,
@@ -37,6 +37,7 @@ import {
 } from './sale-receipt-dialog';
 import { EmptyState } from '@/components/shared/empty-state';
 import { ErrorState } from '@/components/shared/error-state';
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 import { ForbiddenState } from '@/components/shared/forbidden-state';
 import { PageSkeleton, TableSkeleton } from '@/components/shared/loading-state';
 import { PageHeader } from '@/components/shared/page-header';
@@ -1421,66 +1422,49 @@ export function SellerSalesPage({
               description="Pruebe con otro término de búsqueda o escanee un código."
             />
           ) : (
-            <div className="grid gap-3.5 md:grid-cols-2">
+            <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card shadow-xs">
               {products.map((product) => (
-                <Card
+                <div
                   key={product.id}
-                  className="flex flex-col justify-between overflow-hidden border-border/80 shadow-xs transition hover:border-primary/40"
+                  className="flex flex-col gap-3 p-4 transition hover:bg-muted/20"
                 >
-                  <div>
-                    <CardHeader className="pb-3">
-                      <div className="flex items-start gap-3.5">
-                        <button
-                          type="button"
-                          onClick={() => setLightboxProduct(product)}
-                          className="group relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border bg-muted/40 transition hover:ring-2 hover:ring-primary/40"
-                          title="Ampliar imagen del producto"
-                          aria-label={`Ampliar imagen de ${product.name}`}
-                        >
-                          {product.imageUrl ? (
-                            <NextImage
-                              src={product.imageUrl}
-                              alt={product.name}
-                              width={80}
-                              height={80}
-                              unoptimized
-                              className="size-full object-cover"
-                            />
-                          ) : (
-                            <ImagePlus
-                              className="size-6 text-muted-foreground"
-                              aria-hidden
-                            />
-                          )}
-                          <span className="absolute bottom-1 right-1 flex size-6 items-center justify-center rounded-md bg-black/65 text-white opacity-90 transition group-hover:scale-105">
-                            <Maximize2 className="size-3.5" aria-hidden />
-                          </span>
-                        </button>
-
-                        <div className="min-w-0 flex-1">
-                          <CardTitle className="line-clamp-2 text-base leading-snug">
-                            {product.name}
-                          </CardTitle>
-                          <p className="mt-1 text-xs font-medium text-muted-foreground">
-                            {product.code}
-                          </p>
-                          {product.description && (
-                            <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">
-                              {product.description}
-                            </p>
-                          )}
-                        </div>
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-semibold leading-snug text-foreground">
+                          {product.name}
+                        </h3>
+                        <span className="rounded bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                          {product.code}
+                        </span>
                       </div>
-                    </CardHeader>
+                      {product.description ? (
+                        <p className="text-xs text-muted-foreground">
+                          {product.description}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 shrink-0 gap-1.5 self-start text-xs"
+                      onClick={() => setLightboxProduct(product)}
+                      aria-label={`Ver imagen de ${product.name}`}
+                    >
+                      <ImageIcon className="size-3.5" aria-hidden />
+                      {product.imageUrl ? 'Ver imagen' : 'Sin imagen'}
+                    </Button>
                   </div>
 
-                  <CardContent className="space-y-2 pt-0">
-                    {product.variants.length === 0 ? (
-                      <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-                        El producto no tiene variantes disponibles.
-                      </p>
-                    ) : (
-                      product.variants.map((variant) => {
+                  {product.variants.length === 0 ? (
+                    <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+                      El producto no tiene variantes disponibles.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-border/60 rounded-lg border border-border/80 bg-background">
+                      {product.variants.map((variant) => {
                         const available = stockByVariant[variant.id] ?? 0;
                         const priceNum = Number(variant.salePrice ?? 0);
                         const allLocations = locationsByVariant[variant.id] ?? [];
@@ -1492,58 +1476,37 @@ export function SellerSalesPage({
                         return (
                           <div
                             key={variant.id}
-                            className="space-y-2 rounded-lg border border-border/80 bg-background px-3 py-2.5"
+                            className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="min-w-0">
-                                <p className="truncate text-sm font-medium">
-                                  {variant.name}
-                                </p>
-                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                                  <span>SKU {variant.sku}</span>
-                                  <span>·</span>
-                                  <span
-                                    className={
-                                      available > 0
-                                        ? 'font-medium text-emerald-700 dark:text-emerald-400'
-                                        : 'text-destructive'
-                                    }
-                                  >
-                                    {selectedBranchName}: {available}
-                                    {unitSymbol ? ` ${unitSymbol}` : ''}
-                                  </span>
-                                  {variant.salePrice != null &&
-                                    variant.salePrice !== '' && (
-                                      <>
-                                        <span>·</span>
-                                        <span className="font-semibold text-foreground">
-                                          {formatCurrency(priceNum)}
-                                        </span>
-                                      </>
-                                    )}
-                                </div>
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+                                <span className="font-medium">{variant.name}</span>
+                                <span className="text-xs text-muted-foreground">
+                                  · SKU {variant.sku}
+                                </span>
+                                <span
+                                  className={`text-xs ${
+                                    available > 0
+                                      ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                                      : 'text-destructive'
+                                  }`}
+                                >
+                                  · {selectedBranchName}: {available}
+                                  {unitSymbol ? ` ${unitSymbol}` : ''}
+                                </span>
+                                {variant.salePrice != null &&
+                                  variant.salePrice !== '' && (
+                                    <span className="text-xs font-semibold text-foreground">
+                                      · {formatCurrency(priceNum)}
+                                    </span>
+                                  )}
                               </div>
 
-                              {available > 0 ? (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  className="h-9 shrink-0"
-                                  disabled={!variant.isActive}
-                                  onClick={() => addVariant(product, variant)}
-                                >
-                                  <Plus className="size-4" aria-hidden />
-                                  Agregar
-                                </Button>
-                              ) : null}
-                            </div>
-
-                            {otherLocations.length > 0 ? (
-                              <div className="space-y-1 border-t border-border/60 pt-2">
-                                <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                                  Disponible en otras sucursales
-                                </p>
-                                <div className="flex flex-wrap gap-1.5">
+                              {otherLocations.length > 0 ? (
+                                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                  <span className="text-[11px] text-muted-foreground">
+                                    Otras sucursales:
+                                  </span>
                                   {otherLocations.map((location) => (
                                     <button
                                       key={location.warehouseId}
@@ -1552,7 +1515,7 @@ export function SellerSalesPage({
                                         addVariant(product, variant, location)
                                       }
                                       title={`Agregar desde ${location.branchName}`}
-                                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-1 text-left text-[11px] font-medium text-primary transition hover:bg-primary/10"
+                                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-left text-[11px] font-medium text-primary transition hover:bg-primary/10"
                                     >
                                       <Building2
                                         className="size-3 shrink-0"
@@ -1565,14 +1528,27 @@ export function SellerSalesPage({
                                     </button>
                                   ))}
                                 </div>
-                              </div>
+                              ) : null}
+                            </div>
+
+                            {available > 0 ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="h-8 shrink-0 self-end sm:self-center"
+                                disabled={!variant.isActive}
+                                onClick={() => addVariant(product, variant)}
+                              >
+                                <Plus className="size-4" aria-hidden />
+                                Agregar
+                              </Button>
                             ) : null}
                           </div>
                         );
-                      })
-                    )}
-                  </CardContent>
-                </Card>
+                      })}
+                    </div>
+                  )}
+                </div>
               ))}
             </div>
           )}
@@ -2026,19 +2002,26 @@ export function SellerSalesPage({
           <h2 className="text-base font-semibold">
             {adminMode ? 'Últimas ventas' : 'Mis últimas ventas'}
           </h2>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => void loadSales(salesPage)}
-            disabled={isLoadingSales}
-          >
-            <RefreshCw
-              className={isLoadingSales ? 'animate-spin' : undefined}
-              aria-hidden
+          <div className="flex items-center gap-2">
+            <ExportExcelButton
+              path="/sales-orders/export"
+              fallbackFilename="ventas.xlsx"
+              size="sm"
             />
-            Recargar
-          </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => void loadSales(salesPage)}
+              disabled={isLoadingSales}
+            >
+              <RefreshCw
+                className={isLoadingSales ? 'animate-spin' : undefined}
+                aria-hidden
+              />
+              Recargar
+            </Button>
+          </div>
         </div>
 
         {salesError ? (

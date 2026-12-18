@@ -19,6 +19,8 @@ import {
   X,
 } from 'lucide-react';
 
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
+
 export type PayoutPeriodType = 'DAY' | 'WEEK' | 'MONTH';
 export type PaymentMethodType = 'CASH' | 'QR';
 export type SellerCommissionStatusType = 'PENDING' | 'PAID';
@@ -481,7 +483,15 @@ export function SellerPayoutsPage({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <ExportExcelButton
+            path="/seller-payouts/export"
+            params={{
+              sellerId: selectedSellerId || undefined,
+              periodType,
+            }}
+            fallbackFilename="liquidaciones-vendedores.xlsx"
+          />
           <button
             type="button"
             onClick={() => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { Building2 } from 'lucide-react';
+import { Building2, X } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import * as React from 'react';
@@ -14,24 +14,49 @@ import { cn } from '@/lib/utils';
 export interface SidebarProps {
   collapsed?: boolean;
   onNavigate?: () => void;
+  onClose?: () => void;
   mobile?: boolean;
 }
 
-export function Brand({ collapsed = false }: { collapsed?: boolean }): React.JSX.Element {
+export function Brand({
+  collapsed = false,
+  onClose,
+}: {
+  collapsed?: boolean;
+  onClose?: () => void;
+}): React.JSX.Element {
   return (
-    <div className={cn('flex items-center gap-3 px-4 py-5', collapsed && 'justify-center px-2')}>
-      <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-accent text-base font-black text-accent-foreground shadow-sm">
-        E
-      </span>
-      {!collapsed ? (
-        <div className="min-w-0">
-          <p className="truncate text-sm font-bold tracking-wide text-sidebar-foreground">
-            EUMAQUIMIN
-          </p>
-          <p className="text-[11px] font-medium uppercase tracking-[0.18em] text-sidebar-muted">
-            ERP · Fase 1
-          </p>
-        </div>
+    <div
+      className={cn(
+        'flex shrink-0 items-center justify-between gap-2 px-4 py-5',
+        collapsed && 'justify-center px-2',
+      )}
+    >
+      <div className={cn('flex min-w-0 items-center gap-3', collapsed && 'justify-center')}>
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-accent text-base font-black text-accent-foreground shadow-sm">
+          E
+        </span>
+        {!collapsed ? (
+          <div className="min-w-0">
+            <p className="truncate text-sm font-bold tracking-wide text-sidebar-foreground">
+              EUMAQUIMIN
+            </p>
+            <p className="text-[11px] font-medium uppercase tracking-[0.18em] text-sidebar-muted">
+              ERP · Fase 1
+            </p>
+          </div>
+        ) : null}
+      </div>
+
+      {onClose ? (
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Cerrar menú"
+          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-sidebar-muted transition-colors hover:bg-sidebar-active/70 hover:text-sidebar-foreground"
+        >
+          <X className="size-4" aria-hidden />
+        </button>
       ) : null}
     </div>
   );
@@ -40,6 +65,7 @@ export function Brand({ collapsed = false }: { collapsed?: boolean }): React.JSX
 export function Sidebar({
   collapsed = false,
   onNavigate,
+  onClose,
   mobile = false,
 }: SidebarProps): React.JSX.Element {
   const pathname = usePathname() ?? '';
@@ -64,17 +90,24 @@ export function Sidebar({
   return (
     <aside
       className={cn(
-        'flex h-full flex-col bg-sidebar text-sidebar-foreground',
-        mobile ? 'w-72' : 'fixed inset-y-0 left-0 z-30 hidden border-r border-sidebar-border lg:flex',
+        'flex min-h-0 flex-col bg-sidebar text-sidebar-foreground',
+        mobile
+          ? 'h-dvh max-h-dvh w-full overflow-hidden'
+          : 'fixed inset-y-0 left-0 z-30 hidden h-dvh border-r border-sidebar-border lg:flex',
         !mobile && (collapsed ? 'w-[76px]' : 'w-64'),
       )}
       aria-label="Navegación principal"
     >
-      <Brand collapsed={!mobile && collapsed} />
+      <Brand collapsed={!mobile && collapsed} onClose={mobile ? onClose : undefined} />
 
-      <div className={cn('mx-4 h-px bg-sidebar-border', collapsed && !mobile && 'mx-2')} />
+      <div
+        className={cn(
+          'mx-4 h-px shrink-0 bg-sidebar-border',
+          collapsed && !mobile && 'mx-2',
+        )}
+      />
 
-      <nav className="scrollbar-thin flex-1 space-y-5 overflow-y-auto px-3 py-4">
+      <nav className="scrollbar-thin min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain touch-pan-y px-3 py-4 pb-6">
         {groups.map((group) => (
           <div key={group.label}>
             {!collapsed || mobile ? (
@@ -132,7 +165,12 @@ export function Sidebar({
         ))}
       </nav>
 
-      <div className={cn('border-t border-sidebar-border p-4', collapsed && !mobile && 'px-2')}>
+      <div
+        className={cn(
+          'shrink-0 border-t border-sidebar-border p-4',
+          collapsed && !mobile && 'px-2',
+        )}
+      >
         <div
           className={cn(
             'flex items-center gap-2 text-xs text-sidebar-muted',

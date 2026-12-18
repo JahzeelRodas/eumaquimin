@@ -28,6 +28,7 @@ import {
 
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 
 import {
   Dialog,
@@ -512,12 +513,23 @@ export function UnitOfMeasurePage() {
           </div>
         </div>
 
-        {canCreate && (
-          <Button onClick={openCreateDialog}>
-            <Plus className="mr-2 size-4" />
-            Nueva unidad
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <ExportExcelButton
+            path="/units/export"
+            params={{
+              search: search || undefined,
+              isActive: isActive === 'all' ? undefined : isActive === 'true',
+            }}
+            fallbackFilename="unidades-medida.xlsx"
+          />
+
+          {canCreate && (
+            <Button onClick={openCreateDialog}>
+              <Plus className="mr-2 size-4" />
+              Nueva unidad
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Filtros */}

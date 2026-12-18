@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/table';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 import {
   Dialog,
   DialogContent,
@@ -576,11 +577,26 @@ export function EmployeesPage() {
           </p>
         </div>
 
-        {canCreate && (
-          <Button onClick={openCreateDialog}>
-            <PlusIcon className="me-2 size-4" aria-hidden />
-            Nuevo empleado
-          </Button>
+        {(canRead || canCreate) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {canRead && (
+              <ExportExcelButton
+                path="/employees/export"
+                params={{
+                  search: search.trim() || undefined,
+                  status: status || undefined,
+                }}
+                fallbackFilename="empleados.xlsx"
+              />
+            )}
+
+            {canCreate && (
+              <Button onClick={openCreateDialog}>
+                <PlusIcon className="me-2 size-4" aria-hidden />
+                Nuevo empleado
+              </Button>
+            )}
+          </div>
         )}
       </div>
 

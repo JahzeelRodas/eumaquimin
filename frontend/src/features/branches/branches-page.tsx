@@ -15,6 +15,7 @@ import {
 
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 
 import {
   Dialog,
@@ -452,11 +453,26 @@ export function BranchesPage() {
           </p>
         </div>
 
-        {canCreate && (
-          <Button type="button" onClick={() => void openCreateDialog()}>
-            <PlusIcon className="me-2 size-4" aria-hidden />
-            Registrar sucursal
-          </Button>
+        {(canRead || canCreate) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {canRead && (
+              <ExportExcelButton
+                path="/branches/export"
+                params={{
+                  search: search.trim() || undefined,
+                  isActive: isActive === '' ? undefined : isActive,
+                }}
+                fallbackFilename="sucursales.xlsx"
+              />
+            )}
+
+            {canCreate && (
+              <Button type="button" onClick={() => void openCreateDialog()}>
+                <PlusIcon className="me-2 size-4" aria-hidden />
+                Registrar sucursal
+              </Button>
+            )}
+          </div>
         )}
       </div>
 

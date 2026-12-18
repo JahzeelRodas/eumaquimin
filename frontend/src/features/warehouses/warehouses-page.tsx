@@ -14,6 +14,7 @@ import {
 
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 
 import {
   Dialog,
@@ -606,14 +607,30 @@ export function WarehousesPage() {
           </p>
         </div>
 
-        {canCreate && (
-          <Button
-            type="button"
-            onClick={() => void openCreateDialog()}
-          >
-            <PlusIcon className="me-2 size-4" aria-hidden />
-            Registrar almacén
-          </Button>
+        {(canRead || canCreate) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {canRead && (
+              <ExportExcelButton
+                path="/warehouses/export"
+                params={{
+                  search: search.trim() || undefined,
+                  type: type || undefined,
+                  isActive: isActive === '' ? undefined : isActive,
+                }}
+                fallbackFilename="almacenes.xlsx"
+              />
+            )}
+
+            {canCreate && (
+              <Button
+                type="button"
+                onClick={() => void openCreateDialog()}
+              >
+                <PlusIcon className="me-2 size-4" aria-hidden />
+                Registrar almacén
+              </Button>
+            )}
+          </div>
         )}
       </div>
 

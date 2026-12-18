@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 
 import { EmptyState } from '@/components/shared/empty-state';
 import { ErrorState } from '@/components/shared/error-state';
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 import { ForbiddenState } from '@/components/shared/forbidden-state';
 import { PageSkeleton, TableSkeleton } from '@/components/shared/loading-state';
 import { PageHeader } from '@/components/shared/page-header';
@@ -234,18 +235,28 @@ export function InventoryPage(): React.JSX.Element {
         description="Consulte existencias y registre entradas o salidas manuales con auditoría."
         icon={Boxes}
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              void loadStock(page);
-              void loadLowStock();
-            }}
-            disabled={isLoading}
-          >
-            <RefreshCw className={isLoading ? 'animate-spin' : undefined} aria-hidden />
-            Actualizar
-          </Button>
+          <>
+            <ExportExcelButton
+              path="/inventory/stock/export"
+              params={{
+                search: debouncedSearch || undefined,
+                warehouseId: warehouseId || undefined,
+              }}
+              fallbackFilename="inventario-stock.xlsx"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                void loadStock(page);
+                void loadLowStock();
+              }}
+              disabled={isLoading}
+            >
+              <RefreshCw className={isLoading ? 'animate-spin' : undefined} aria-hidden />
+              Actualizar
+            </Button>
+          </>
         }
       />
 

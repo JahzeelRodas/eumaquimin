@@ -26,6 +26,7 @@ import {
 } from './sale-receipt-dialog';
 import { EmptyState } from '@/components/shared/empty-state';
 import { ErrorState } from '@/components/shared/error-state';
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 import { ForbiddenState } from '@/components/shared/forbidden-state';
 import { PageSkeleton, TableSkeleton } from '@/components/shared/loading-state';
 import { PageHeader } from '@/components/shared/page-header';
@@ -547,21 +548,31 @@ export function AdminSalesPage(): React.JSX.Element {
         description="Consulte, confirme, cobre a cuenta, emita recibos y controle cuentas por cobrar."
         icon={ShoppingCart}
         actions={
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              void loadOrders(page);
-              void loadReceivables();
-            }}
-            disabled={isLoading || isLoadingReceivables}
-          >
-            <RefreshCw
-              className={isLoading || isLoadingReceivables ? 'animate-spin' : undefined}
-              aria-hidden
+          <>
+            <ExportExcelButton
+              path="/sales-orders/export"
+              params={{
+                status: status || undefined,
+                search: debouncedSearch || undefined,
+              }}
+              fallbackFilename="ventas.xlsx"
             />
-            Actualizar
-          </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                void loadOrders(page);
+                void loadReceivables();
+              }}
+              disabled={isLoading || isLoadingReceivables}
+            >
+              <RefreshCw
+                className={isLoading || isLoadingReceivables ? 'animate-spin' : undefined}
+                aria-hidden
+              />
+              Actualizar
+            </Button>
+          </>
         }
       />
 

@@ -136,11 +136,15 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
 
       <Dialog open={mobileOpen} onOpenChange={setMobileOpen}>
         <DialogContent
-          className="left-0 top-0 h-dvh w-72 max-w-[85vw] translate-x-0 translate-y-0 rounded-none border-y-0 border-l-0 bg-sidebar p-0"
+          className="left-0 top-0 flex h-dvh max-h-dvh w-72 max-w-[85vw] translate-x-0 translate-y-0 flex-col overflow-hidden rounded-none border-y-0 border-l-0 bg-sidebar p-0"
           aria-describedby={undefined}
         >
           <DialogTitle className="sr-only">Menú de navegación</DialogTitle>
-          <Sidebar mobile onNavigate={() => setMobileOpen(false)} />
+          <Sidebar
+            mobile
+            onNavigate={() => setMobileOpen(false)}
+            onClose={() => setMobileOpen(false)}
+          />
         </DialogContent>
       </Dialog>
     </TooltipProvider>

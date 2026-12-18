@@ -215,6 +215,95 @@ export async function apiFetch<T>(path: string, options: ApiFetchOptions = {}): 
   }
 }
 
+export interface ApiDownloadOptions {
+  fallbackFilename?: string;
+  headers?: Record<string, string>;
+  skipAuthRefresh?: boolean;
+}
+
+export interface ApiDownloadResult {
+  blob: Blob;
+  filename: string;
+  contentType: string | null;
+}
+
+function filenameFromDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ''));
+    } catch {
+      // Si el nombre UTF-8 está mal codificado, se intenta con el nombre ASCII.
+    }
+  }
+
+  const asciiMatch = /filename\s*=\s*"?([^";]+)"?/i.exec(header);
+  return asciiMatch?.[1]?.trim() || fallback;
+}
+
+async function executeDownload(
+  path: string,
+  options: ApiDownloadOptions,
+): Promise<ApiDownloadResult> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+    headers: {
+      Accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      ...options.headers,
+    },
+  });
+
+  if (!response.ok) throw await parseError(response);
+
+  const blob = await response.blob();
+  return {
+    blob,
+    filename: filenameFromDisposition(
+      response.headers.get('content-disposition'),
+      options.fallbackFilename ?? 'exportacion.xlsx',
+    ),
+    contentType: response.headers.get('content-type'),
+  };
+}
+
+export async function apiDownload(
+  path: string,
+  options: ApiDownloadOptions = {},
+): Promise<ApiDownloadResult> {
+  try {
+    return await executeDownload(path, options);
+  } catch (error) {
+    const isUnauthorized =
+      error instanceof ApiError && error.status === 401 && isBrowser();
+
+    if (!isUnauthorized) throw error;
+
+    if (options.skipAuthRefresh || shouldSkipRefresh(path)) {
+      redirectToLoginForExpiredSession(path);
+      throw error;
+    }
+
+    const refreshed = await refreshAccessToken();
+    if (!refreshed) {
+      redirectToLoginForExpiredSession(path);
+      throw error;
+    }
+
+    try {
+      return await executeDownload(path, options);
+    } catch (retryError) {
+      if (retryError instanceof ApiError && retryError.status === 401) {
+        redirectToLoginForExpiredSession(path);
+      }
+      throw retryError;
+    }
+  }
+}
+
 export function buildQuery(
   params: Record<string, string | number | boolean | null | undefined>,
 ): string {

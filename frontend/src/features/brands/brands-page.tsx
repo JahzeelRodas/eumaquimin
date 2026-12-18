@@ -28,6 +28,7 @@ import {
 
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
+import { ExportExcelButton } from '@/components/shared/export-excel-button';
 import {
   Dialog,
   DialogContent,
@@ -463,12 +464,23 @@ const handleDelete = async (brand: Brand) => {
           </div>
         </div>
 
-        {canCreate && (
-          <Button onClick={openCreateDialog}>
-            <Plus className="mr-2 size-4" />
-            Nueva marca
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <ExportExcelButton
+            path="/brands/export"
+            params={{
+              search: search || undefined,
+              isActive: isActive === 'all' ? undefined : isActive === 'true',
+            }}
+            fallbackFilename="marcas.xlsx"
+          />
+
+          {canCreate && (
+            <Button onClick={openCreateDialog}>
+              <Plus className="mr-2 size-4" />
+              Nueva marca
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Filtros */}
