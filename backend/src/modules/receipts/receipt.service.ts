@@ -333,14 +333,14 @@ export class ReceiptService implements OnModuleDestroy {
                 const changeVal = toNum(pay.changeReturned);
                 const changeHtml =
                   pay.paymentMethod === 'CASH' && changeVal > 0
-                    ? `<div class="muted xs">Cambio: ${escapeHtml(formatMoney(changeVal))}</div>`
+                    ? `<div class="muted">Cambio: ${escapeHtml(formatMoney(changeVal))}</div>`
                     : '';
                 return `
                   <div class="payment-row">
                     <div>
                       <div class="bold">${escapeHtml(methodLabel)}${refPart}</div>
-                      ${pay.notes ? `<div class="muted xs">${escapeHtml(pay.notes)}</div>` : ''}
-                      <div class="muted xs">${escapeHtml(formatDate(pay.createdAt))}</div>
+                      ${pay.notes ? `<div class="muted">${escapeHtml(pay.notes)}</div>` : ''}
+                      <div class="muted">${escapeHtml(formatDate(pay.createdAt))}</div>
                     </div>
                     <div class="num">
                       <div class="bold green">+${escapeHtml(formatMoney(pay.amount))}</div>
@@ -362,24 +362,23 @@ export class ReceiptService implements OnModuleDestroy {
   <style>
     @page {
       size: A4 portrait;
-      margin: 10mm 12mm;
+      margin: 5cm 12mm 12mm 12mm;
     }
     * {
       box-sizing: border-box;
       margin: 0;
       padding: 0;
+      font-size: 12pt;
     }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      font-size: 11px;
-      line-height: 1.35;
+      font-size: 12pt;
+      line-height: 1.4;
       color: #0f172a;
       background: #ffffff;
     }
     .receipt {
       width: 100%;
-      break-inside: avoid;
-      page-break-inside: avoid;
     }
     .header {
       display: flex;
@@ -387,31 +386,31 @@ export class ReceiptService implements OnModuleDestroy {
       align-items: flex-start;
       gap: 12px;
       border-bottom: 1.5px solid #cbd5e1;
-      padding-bottom: 8px;
-      margin-bottom: 10px;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
     }
     .brand {
-      font-size: 10px;
+      font-size: 12pt;
       font-weight: 700;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.04em;
       text-transform: uppercase;
       color: #1e3a8a;
     }
     .title {
-      font-size: 18px;
+      font-size: 15pt;
       font-weight: 700;
       color: #0f172a;
       margin-top: 2px;
     }
     .meta {
-      font-size: 10px;
+      font-size: 12pt;
       color: #475569;
       margin-top: 2px;
     }
     .badge {
       padding: 4px 10px;
       border-radius: 999px;
-      font-size: 9.5px;
+      font-size: 12pt;
       font-weight: 700;
       white-space: nowrap;
       background: ${isFullyPaid ? '#dcfce7' : '#fef3c7'};
@@ -420,22 +419,19 @@ export class ReceiptService implements OnModuleDestroy {
     .grid-info {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 5px 14px;
+      gap: 6px 14px;
       background: #f8fafc;
       border: 1px solid #e2e8f0;
       border-radius: 7px;
-      padding: 8px 10px;
-      margin-bottom: 10px;
-      font-size: 10.5px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      font-size: 12pt;
     }
     .muted {
       color: #64748b;
     }
     .bold {
       font-weight: 700;
-    }
-    .xs {
-      font-size: 9.5px;
     }
     .num {
       text-align: right;
@@ -444,58 +440,65 @@ export class ReceiptService implements OnModuleDestroy {
       width: 100%;
       border-collapse: collapse;
       border: 1px solid #e2e8f0;
-      margin-bottom: 10px;
-      font-size: 10.5px;
+      margin-bottom: 12px;
+      font-size: 12pt;
     }
     th {
       background: #f1f5f9;
       color: #334155;
-      font-weight: 600;
-      padding: 6px 8px;
+      font-weight: 700;
+      padding: 8px 10px;
       border-bottom: 1px solid #cbd5e1;
       text-align: left;
+      font-size: 12pt;
     }
     th.num {
       text-align: right;
     }
     td {
-      padding: 6px 8px;
+      padding: 8px 10px;
       border-bottom: 1px solid #e2e8f0;
       vertical-align: top;
+      font-size: 12pt;
     }
     tr:last-child td {
       border-bottom: none;
     }
     .item-name {
-      font-weight: 600;
+      font-weight: 700;
       color: #0f172a;
+      font-size: 12pt;
     }
     .item-sku {
-      font-size: 9.5px;
+      font-size: 12pt;
       color: #64748b;
     }
     .totals {
       border: 1px solid #e2e8f0;
       background: #f8fafc;
       border-radius: 7px;
-      padding: 9px 12px;
-      margin-bottom: 10px;
-      font-size: 11px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      font-size: 12pt;
     }
     .totals-line {
       display: flex;
       justify-content: space-between;
-      margin-bottom: 4px;
+      margin-bottom: 6px;
+      font-size: 12pt;
     }
     .totals-line:last-child {
       margin-bottom: 0;
     }
     .totals-due {
       border-top: 1px solid #cbd5e1;
-      padding-top: 6px;
-      margin-top: 5px;
-      font-size: 13px;
+      padding-top: 8px;
+      margin-top: 6px;
+      font-size: 13pt;
       font-weight: 700;
+    }
+    .totals-due span {
+      font-size: 13pt;
     }
     .green {
       color: #15803d;
@@ -504,10 +507,10 @@ export class ReceiptService implements OnModuleDestroy {
       color: ${receiptBalance > 0 ? '#b45309' : '#15803d'};
     }
     .section-label {
-      font-size: 10px;
+      font-size: 12pt;
       font-weight: 700;
       color: #475569;
-      margin-bottom: 5px;
+      margin-bottom: 6px;
     }
     .payments-card {
       border: 1px solid #e2e8f0;
@@ -518,16 +521,16 @@ export class ReceiptService implements OnModuleDestroy {
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      padding: 6px 10px;
+      padding: 8px 10px;
       border-bottom: 1px solid #e2e8f0;
-      font-size: 10.5px;
+      font-size: 12pt;
     }
     .payment-row:last-child {
       border-bottom: none;
     }
     .notes {
-      margin-top: 8px;
-      font-size: 10px;
+      margin-top: 10px;
+      font-size: 12pt;
       color: #475569;
     }
   </style>
@@ -605,9 +608,10 @@ export class ReceiptService implements OnModuleDestroy {
       const pdfBytes = await page.pdf({
         format: 'A4',
         printBackground: true,
+        displayHeaderFooter: false,
         margin: {
-          top: '10mm',
-          bottom: '10mm',
+          top: '5cm',
+          bottom: '12mm',
           left: '12mm',
           right: '12mm',
         },

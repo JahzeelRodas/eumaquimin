@@ -7,6 +7,12 @@ import { ConflictError, NotFoundError } from '../../common/exceptions/app-error'
 import { buildPaginatedResult, type PaginatedResult } from '../../common/dto/pagination-query.dto';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
+import {
+  createExcelExport,
+  exportSubtitle,
+  statusLabel,
+  type ExcelExportResult,
+} from '../../common/excel/excel-export.util';
 import type {
   CreateSupplierDto,
   SupplierContactDto,
@@ -61,6 +67,85 @@ export class SuppliersService {
       query.page,
       query.pageSize,
     );
+  }
+
+  async exportSuppliers(query: SupplierQueryDto): Promise<ExcelExportResult> {
+    const where: Prisma.SupplierWhereInput = {
+      deletedAt: null,
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.search
+        ? {
+            OR: [
+              { legalName: { contains: query.search, mode: 'insensitive' } },
+              { taxId: { contains: query.search, mode: 'insensitive' } },
+              { email: { contains: query.search, mode: 'insensitive' } },
+              { phone: { contains: query.search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+
+    const rows = await this.prisma.supplier.findMany({
+      where,
+      include: supplierInclude,
+      orderBy: { legalName: 'asc' },
+    });
+    const items = rows.map((row) => this.toView(row));
+    const filters = [
+      query.search ? `Búsqueda: "${query.search}"` : '',
+      query.status ? `Estado: ${statusLabel(query.status)}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    return createExcelExport('proveedores', {
+      worksheetName: 'Proveedores',
+      title: 'Reporte de proveedores',
+      subtitle: exportSubtitle(filters || undefined),
+      totalLabel: `TOTAL (${items.length} proveedores)`,
+      columns: [
+        { header: 'Razón social', value: (row) => row.legalName, width: 32 },
+        { header: 'NIT', value: (row) => row.taxId ?? '', width: 16 },
+        { header: 'País', value: (row) => row.country ?? '', width: 16 },
+        { header: 'Dirección', value: (row) => row.address ?? '', width: 34 },
+        { header: 'Teléfono', value: (row) => row.phone ?? '', width: 16 },
+        { header: 'Correo', value: (row) => row.email ?? '', width: 28 },
+        { header: 'Sitio web', value: (row) => row.website ?? '', width: 26 },
+        {
+          header: 'Contacto principal',
+          value: (row) => {
+            const contact = row.contacts.find((item) => item.isPrimary) ?? row.contacts[0];
+            return contact?.name ?? '';
+          },
+          width: 24,
+        },
+        {
+          header: 'Teléfono contacto',
+          value: (row) => {
+            const contact = row.contacts.find((item) => item.isPrimary) ?? row.contacts[0];
+            return contact?.phone ?? '';
+          },
+          width: 16,
+        },
+        {
+          header: 'Correo contacto',
+          value: (row) => {
+            const contact = row.contacts.find((item) => item.isPrimary) ?? row.contacts[0];
+            return contact?.email ?? '';
+          },
+          width: 26,
+        },
+        { header: 'Estado', value: (row) => statusLabel(row.status), width: 12 },
+        { header: 'Notas', value: (row) => row.notes ?? '', width: 34 },
+        {
+          header: 'Registrado',
+          value: (row) => new Date(row.createdAt),
+          format: 'datetime',
+          width: 20,
+        },
+      ],
+      rows: items,
+    });
   }
 
   async findById(id: string) {

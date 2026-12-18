@@ -13,11 +13,30 @@ import { buildPaginatedResult, type PaginatedResult } from '../../common/dto/pag
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { allowedBranchIds } from '../../common/utils/branch-scope.util';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
+import {
+  createExcelExport,
+  exportSubtitle,
+  statusLabel,
+  type ExcelExportResult,
+} from '../../common/excel/excel-export.util';
 import type {
   CreateWarehouseDto,
   UpdateWarehouseDto,
   WarehouseQueryDto,
 } from './dto/warehouse.dto';
+
+function warehouseTypeLabel(type: WarehouseType): string {
+  const labels: Record<WarehouseType, string> = {
+    CENTRAL: 'Central',
+    BRANCH: 'Sucursal',
+    SECONDARY: 'Secundario',
+    SHOWROOM: 'Showroom',
+    WORKSHOP: 'Taller',
+    TRANSIT: 'Tránsito',
+    OTHER: 'Otro',
+  };
+  return labels[type] ?? type;
+}
 
 type WarehouseRow = Warehouse & {
   branch: { id: string; code: string; name: string } | null;
@@ -48,12 +67,12 @@ export class WarehousesService {
     private readonly audit: AuditService,
   ) {}
 
-  async findAll(
+  private buildListWhere(
     user: AuthenticatedUser,
     query: WarehouseQueryDto,
-  ): Promise<PaginatedResult<WarehouseView>> {
+  ): Prisma.WarehouseWhereInput {
     const scope = allowedBranchIds(user);
-    const where: Prisma.WarehouseWhereInput = {
+    return {
       ...(scope
         ? { OR: [{ branchId: { in: scope } }, { branchId: null }] }
         : {}),
@@ -73,6 +92,13 @@ export class WarehousesService {
           }
         : {}),
     };
+  }
+
+  async findAll(
+    user: AuthenticatedUser,
+    query: WarehouseQueryDto,
+  ): Promise<PaginatedResult<WarehouseView>> {
+    const where = this.buildListWhere(user, query);
 
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.warehouse.findMany({
@@ -96,6 +122,98 @@ export class WarehousesService {
       query.page,
       query.pageSize,
     );
+  }
+
+  async exportWarehouses(
+    user: AuthenticatedUser,
+    query: WarehouseQueryDto,
+  ): Promise<ExcelExportResult> {
+    const where = this.buildListWhere(user, query);
+    const rows = await this.prisma.warehouse.findMany({
+      where,
+      orderBy: [{ isDefault: 'desc' }, { code: 'asc' }],
+      include: {
+        branch: { select: { id: true, code: true, name: true } },
+        responsible: {
+          select: { id: true, firstName: true, lastName: true, email: true },
+        },
+      },
+    });
+    const items = rows.map((row) => this.toView(row));
+
+    const filters = [
+      query.search ? `Búsqueda: "${query.search}"` : '',
+      query.type ? `Tipo: ${warehouseTypeLabel(query.type)}` : '',
+      query.isActive === undefined
+        ? ''
+        : `Estado: ${statusLabel(query.isActive)}`,
+      query.branchId ? 'Filtrado por sucursal' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    return createExcelExport('almacenes', {
+      worksheetName: 'Almacenes',
+      title: 'Reporte de almacenes',
+      subtitle: exportSubtitle(filters || undefined),
+      totalLabel: `TOTAL (${items.length} almacenes)`,
+      columns: [
+        { header: 'Código', value: (row) => row.code, width: 14 },
+        { header: 'Nombre', value: (row) => row.name, width: 30 },
+        { header: 'Tipo', value: (row) => warehouseTypeLabel(row.type), width: 14 },
+        {
+          header: 'Sucursal',
+          value: (row) =>
+            row.branch ? `${row.branch.code} - ${row.branch.name}` : '',
+          width: 26,
+        },
+        { header: 'Dirección', value: (row) => row.address ?? '', width: 34 },
+        { header: 'Teléfono', value: (row) => row.phone ?? '', width: 16 },
+        {
+          header: 'Responsable',
+          value: (row) =>
+            row.responsible
+              ? `${row.responsible.firstName} ${row.responsible.lastName}`.trim()
+              : '',
+          width: 26,
+        },
+        {
+          header: 'Correo responsable',
+          value: (row) => row.responsible?.email ?? '',
+          width: 28,
+        },
+        {
+          header: 'Estado',
+          value: (row) => statusLabel(row.isActive),
+          width: 12,
+        },
+        {
+          header: 'Por defecto',
+          value: (row) => (row.isDefault ? 'Sí' : 'No'),
+          width: 12,
+          align: 'center',
+        },
+        {
+          header: 'Permite operaciones',
+          value: (row) => (row.allowOperations ? 'Sí' : 'No'),
+          width: 14,
+          align: 'center',
+        },
+        {
+          header: 'Sistema',
+          value: (row) => (row.isSystem ? 'Sí' : 'No'),
+          width: 10,
+          align: 'center',
+        },
+        {
+          header: 'Registrado',
+          value: (row) => new Date(row.createdAt),
+          format: 'datetime',
+          width: 20,
+        },
+      ],
+      rows: items,
+    });
   }
 
   async findById(user: AuthenticatedUser, id: string): Promise<WarehouseView> {

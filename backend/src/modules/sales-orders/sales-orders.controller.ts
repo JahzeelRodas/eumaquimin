@@ -8,10 +8,11 @@ import {
   Put,
   Query,
   Req,
+  Res,
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -25,6 +26,7 @@ import {
 } from '../../common/decorators/require-permissions.decorator';
 import { Idempotent } from '../../common/decorators/idempotent.decorator';
 import { requestMeta } from '../../common/utils/request-meta.util';
+import { sendExcelResponse } from '../../common/excel/excel-export.util';
 import { CancelSalesOrderDto } from './dto/cancel-sales-order.dto';
 import { ConfirmSalesOrderDto } from './dto/confirm-sales-order.dto';
 import { CreateSalesOrderDto } from './dto/create-sales-order.dto';
@@ -51,6 +53,18 @@ export class SalesOrdersController {
     @Query() query: SalesOrderQueryDto,
   ) {
     return this.salesOrdersService.findAll(req.user, query);
+  }
+
+  @Get('export')
+  @RequirePermissions('sales.sale.read')
+  @ApiOperation({ summary: 'Exportar ventas a Excel con los filtros del listado.' })
+  async exportOrders(
+    @Req() req: AuthenticatedRequest,
+    @Query() query: SalesOrderQueryDto,
+    @Res() response: Response,
+  ) {
+    const result = await this.salesOrdersService.exportSalesOrders(req.user, query);
+    sendExcelResponse(response, result);
   }
 
   @Get('context')

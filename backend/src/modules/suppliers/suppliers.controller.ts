@@ -8,13 +8,15 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { requestMeta } from '../../common/utils/request-meta.util';
+import { sendExcelResponse } from '../../common/excel/excel-export.util';
 import { SuppliersService } from './suppliers.service';
 import {
   CreateSupplierDto,
@@ -36,6 +38,19 @@ export class SuppliersController {
   @ApiOperation({ summary: 'Lista proveedores con contactos' })
   findAll(@Query() query: SupplierQueryDto) {
     return this.suppliersService.findAll(query);
+  }
+
+  @Get('export')
+  @RequirePermissions('suppliers.supplier.read')
+  @ApiOperation({ summary: 'Exporta el listado de proveedores a Excel' })
+  async exportSuppliers(
+    @Query() query: SupplierQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.suppliersService.exportSuppliers(query),
+    );
   }
 
   @Get(':id')

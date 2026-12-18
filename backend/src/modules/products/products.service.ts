@@ -7,6 +7,12 @@ import type { RequestMeta } from '../../common/utils/request-meta.util';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { PrismaService } from '../../database/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import {
+  createExcelExport,
+  exportSubtitle,
+  statusLabel,
+  type ExcelExportResult,
+} from '../../common/excel/excel-export.util';
 import { Injectable } from '@nestjs/common';
 import {
   InventoryMovementStatus,
@@ -39,6 +45,204 @@ export class ProductsService {
 
   private roundMoney(value: number): number {
     return Math.round((value + Number.EPSILON) * 100) / 100;
+  }
+
+  private async resolvePartnerPurchaseQuantity(
+    tx: Prisma.TransactionClient,
+    productId: string,
+    fallbackInitialStock = 0,
+  ): Promise<Prisma.Decimal> {
+    const stockAggregate = await tx.warehouseStock.aggregate({
+      where: {
+        variant: {
+          productId,
+          deletedAt: null,
+        },
+      },
+      _sum: {
+        quantity: true,
+      },
+    });
+
+    const totalStock = Number(stockAggregate._sum.quantity ?? 0);
+    if (totalStock > 0) {
+      return new Prisma.Decimal(totalStock);
+    }
+
+    if (fallbackInitialStock > 0) {
+      return new Prisma.Decimal(fallbackInitialStock);
+    }
+
+    return new Prisma.Decimal(0);
+  }
+
+  private async syncPartnerProductPurchaseOnCreate(
+    tx: Prisma.TransactionClient,
+    params: {
+      partnerId: string;
+      product: {
+        id: string;
+        code: string;
+        supplierId: string | null;
+        purchasePrice: Prisma.Decimal | null;
+        salePrice: Prisma.Decimal | null;
+      };
+      defaultVariantId?: string | null;
+      initialStockValue: number;
+      actorUserId: string;
+    },
+  ) {
+    const existing = await tx.partnerProductPurchase.findFirst({
+      where: {
+        partnerId: params.partnerId,
+        productId: params.product.id,
+        deletedAt: null,
+      },
+      select: { id: true },
+    });
+
+    if (existing) {
+      return;
+    }
+
+    const quantity = await this.resolvePartnerPurchaseQuantity(
+      tx,
+      params.product.id,
+      params.initialStockValue,
+    );
+    const unitCost = new Prisma.Decimal(
+      Number(params.product.purchasePrice ?? 0),
+    ).toDecimalPlaces(2);
+    const totalCost = new Prisma.Decimal(
+      this.roundMoney(Number(quantity) * Number(unitCost)),
+    ).toDecimalPlaces(2);
+    const expectedSalePrice =
+      params.product.salePrice !== null && params.product.salePrice !== undefined
+        ? new Prisma.Decimal(Number(params.product.salePrice)).toDecimalPlaces(2)
+        : null;
+
+    await tx.partnerProductPurchase.create({
+      data: {
+        partnerId: params.partnerId,
+        productId: params.product.id,
+        variantId: params.defaultVariantId ?? null,
+        supplierId: params.product.supplierId ?? null,
+        quantity,
+        unitCost,
+        totalCost,
+        expectedSalePrice,
+        purchaseDate: new Date(),
+        reference: params.product.code,
+        notes: 'Sincronizado automáticamente desde asignación de producto a socio.',
+        createdByUserId: params.actorUserId,
+      },
+    });
+  }
+
+  private async syncPartnerProductPurchaseOnUpdate(
+    tx: Prisma.TransactionClient,
+    params: {
+      previousPartnerId: string | null;
+      nextPartnerId: string | null | undefined;
+      product: {
+        id: string;
+        code: string;
+        supplierId: string | null;
+        purchasePrice: Prisma.Decimal | null;
+        salePrice: Prisma.Decimal | null;
+      };
+      actorUserId: string;
+    },
+  ) {
+    if (params.nextPartnerId === undefined) {
+      return;
+    }
+
+    const now = new Date();
+
+    if (!params.nextPartnerId) {
+      if (params.previousPartnerId) {
+        await tx.partnerProductPurchase.updateMany({
+          where: {
+            partnerId: params.previousPartnerId,
+            productId: params.product.id,
+            deletedAt: null,
+          },
+          data: {
+            deletedAt: now,
+          },
+        });
+      }
+      return;
+    }
+
+    if (params.previousPartnerId && params.previousPartnerId !== params.nextPartnerId) {
+      await tx.partnerProductPurchase.updateMany({
+        where: {
+          partnerId: params.previousPartnerId,
+          productId: params.product.id,
+          deletedAt: null,
+        },
+        data: {
+          deletedAt: now,
+        },
+      });
+    }
+
+    const existingActive = await tx.partnerProductPurchase.findFirst({
+      where: {
+        partnerId: params.nextPartnerId,
+        productId: params.product.id,
+        deletedAt: null,
+      },
+      select: { id: true },
+    });
+
+    if (existingActive) {
+      return;
+    }
+
+    const defaultVariant = await tx.productVariant.findFirst({
+      where: {
+        productId: params.product.id,
+        deletedAt: null,
+      },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+      select: { id: true },
+    });
+
+    const quantity = await this.resolvePartnerPurchaseQuantity(
+      tx,
+      params.product.id,
+      0,
+    );
+    const unitCost = new Prisma.Decimal(
+      Number(params.product.purchasePrice ?? 0),
+    ).toDecimalPlaces(2);
+    const totalCost = new Prisma.Decimal(
+      this.roundMoney(Number(quantity) * Number(unitCost)),
+    ).toDecimalPlaces(2);
+    const expectedSalePrice =
+      params.product.salePrice !== null && params.product.salePrice !== undefined
+        ? new Prisma.Decimal(Number(params.product.salePrice)).toDecimalPlaces(2)
+        : null;
+
+    await tx.partnerProductPurchase.create({
+      data: {
+        partnerId: params.nextPartnerId,
+        productId: params.product.id,
+        variantId: defaultVariant?.id ?? null,
+        supplierId: params.product.supplierId ?? null,
+        quantity,
+        unitCost,
+        totalCost,
+        expectedSalePrice,
+        purchaseDate: now,
+        reference: params.product.code,
+        notes: 'Sincronizado automáticamente desde asignación de producto a socio.',
+        createdByUserId: params.actorUserId,
+      },
+    });
   }
 
   /**
@@ -131,33 +335,70 @@ export class ProductsService {
   // CATEGORÍAS
   // ===========================================================================
 
-  async findCategories(query: CatalogQueryDto) {
-    const where: Prisma.CategoryWhereInput = {
+  private buildCategoryWhere(query: CatalogQueryDto): Prisma.CategoryWhereInput {
+    return {
       deletedAt: null,
-
-      ...(query.isActive === undefined
-        ? {}
-        : { isActive: query.isActive }),
-
+      ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
       ...(query.search
         ? {
             OR: [
-              {
-                code: {
-                  contains: query.search,
-                  mode: 'insensitive',
-                },
-              },
-              {
-                name: {
-                  contains: query.search,
-                  mode: 'insensitive',
-                },
-              },
+              { code: { contains: query.search, mode: 'insensitive' } },
+              { name: { contains: query.search, mode: 'insensitive' } },
             ],
           }
         : {}),
     };
+  }
+
+  async exportCategories(query: CatalogQueryDto): Promise<ExcelExportResult> {
+    const rows = await this.prisma.category.findMany({
+      where: this.buildCategoryWhere(query),
+      include: {
+        parent: { select: { code: true, name: true } },
+        _count: { select: { children: true, products: true } },
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    return createExcelExport('categorias', {
+      worksheetName: 'Categorías',
+      title: 'Catálogo de categorías',
+      subtitle: exportSubtitle(
+        [query.search ? `Búsqueda: "${query.search}"` : '', query.isActive === undefined ? '' : statusLabel(query.isActive)]
+          .filter(Boolean)
+          .join(' · ') || undefined,
+      ),
+      totalLabel: `TOTAL (${rows.length} categorías)`,
+      columns: [
+        { header: 'Código', value: (row) => row.code, width: 16 },
+        { header: 'Nombre', value: (row) => row.name, width: 30 },
+        {
+          header: 'Categoría padre',
+          value: (row) => (row.parent ? `${row.parent.code} - ${row.parent.name}` : ''),
+          width: 28,
+        },
+        { header: 'Descripción', value: (row) => row.description, width: 40 },
+        {
+          header: 'Subcategorías',
+          value: (row) => row._count.children,
+          format: 'integer',
+          total: true,
+        },
+        {
+          header: 'Productos',
+          value: (row) => row._count.products,
+          format: 'integer',
+          total: true,
+        },
+        { header: 'Estado', value: (row) => statusLabel(row.isActive), width: 12 },
+        { header: 'Creado', value: (row) => new Date(row.createdAt), format: 'datetime', width: 20 },
+      ],
+      rows,
+    });
+  }
+
+  async findCategories(query: CatalogQueryDto) {
+    const where = this.buildCategoryWhere(query);
 
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.category.findMany({
@@ -516,35 +757,56 @@ export class ProductsService {
   // MARCAS
   // ===========================================================================
 
-  async findBrands(query: CatalogQueryDto) {
-    const where: Prisma.BrandWhereInput = {
+  private buildBrandWhere(query: CatalogQueryDto): Prisma.BrandWhereInput {
+    return {
       deletedAt: null,
-
-      ...(query.isActive === undefined
-        ? {}
-        : {
-            isActive: query.isActive,
-          }),
-
+      ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
       ...(query.search
         ? {
             OR: [
-              {
-                code: {
-                  contains: query.search,
-                  mode: 'insensitive',
-                },
-              },
-              {
-                name: {
-                  contains: query.search,
-                  mode: 'insensitive',
-                },
-              },
+              { code: { contains: query.search, mode: 'insensitive' } },
+              { name: { contains: query.search, mode: 'insensitive' } },
             ],
           }
         : {}),
     };
+  }
+
+  async exportBrands(query: CatalogQueryDto): Promise<ExcelExportResult> {
+    const rows = await this.prisma.brand.findMany({
+      where: this.buildBrandWhere(query),
+      include: { _count: { select: { products: true } } },
+      orderBy: { name: 'asc' },
+    });
+
+    return createExcelExport('marcas', {
+      worksheetName: 'Marcas',
+      title: 'Catálogo de marcas',
+      subtitle: exportSubtitle(
+        [query.search ? `Búsqueda: "${query.search}"` : '', query.isActive === undefined ? '' : statusLabel(query.isActive)]
+          .filter(Boolean)
+          .join(' · ') || undefined,
+      ),
+      totalLabel: `TOTAL (${rows.length} marcas)`,
+      columns: [
+        { header: 'Código', value: (row) => row.code, width: 16 },
+        { header: 'Nombre', value: (row) => row.name, width: 30 },
+        { header: 'Descripción', value: (row) => row.description, width: 40 },
+        {
+          header: 'Productos',
+          value: (row) => row._count.products,
+          format: 'integer',
+          total: true,
+        },
+        { header: 'Estado', value: (row) => statusLabel(row.isActive), width: 12 },
+        { header: 'Creado', value: (row) => new Date(row.createdAt), format: 'datetime', width: 20 },
+      ],
+      rows,
+    });
+  }
+
+  async findBrands(query: CatalogQueryDto) {
+    const where = this.buildBrandWhere(query);
 
     const [rows, total] =
       await this.prisma.$transaction([
@@ -797,39 +1059,69 @@ export class ProductsService {
   // UNIDADES DE MEDIDA
   // ===========================================================================
 
-  async findUnits(query: CatalogQueryDto) {
-    const where: Prisma.UnitOfMeasureWhereInput = {
-      ...(query.isActive === undefined
-        ? {}
-        : {
-            isActive: query.isActive,
-          }),
-
+  private buildUnitWhere(query: CatalogQueryDto): Prisma.UnitOfMeasureWhereInput {
+    return {
+      ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
       ...(query.search
         ? {
             OR: [
-              {
-                code: {
-                  contains: query.search,
-                  mode: 'insensitive',
-                },
-              },
-              {
-                name: {
-                  contains: query.search,
-                  mode: 'insensitive',
-                },
-              },
-              {
-                symbol: {
-                  contains: query.search,
-                  mode: 'insensitive',
-                },
-              },
+              { code: { contains: query.search, mode: 'insensitive' } },
+              { name: { contains: query.search, mode: 'insensitive' } },
+              { symbol: { contains: query.search, mode: 'insensitive' } },
             ],
           }
         : {}),
     };
+  }
+
+  async exportUnits(query: CatalogQueryDto): Promise<ExcelExportResult> {
+    const rows = await this.prisma.unitOfMeasure.findMany({
+      where: this.buildUnitWhere(query),
+      include: { _count: { select: { products: true, variants: true } } },
+      orderBy: { name: 'asc' },
+    });
+
+    return createExcelExport('unidades-medida', {
+      worksheetName: 'Unidades',
+      title: 'Catálogo de unidades de medida',
+      subtitle: exportSubtitle(
+        [query.search ? `Búsqueda: "${query.search}"` : '', query.isActive === undefined ? '' : statusLabel(query.isActive)]
+          .filter(Boolean)
+          .join(' · ') || undefined,
+      ),
+      totalLabel: `TOTAL (${rows.length} unidades)`,
+      columns: [
+        { header: 'Código', value: (row) => row.code, width: 14 },
+        { header: 'Nombre', value: (row) => row.name, width: 28 },
+        { header: 'Símbolo', value: (row) => row.symbol, width: 12 },
+        { header: 'Descripción', value: (row) => row.description, width: 40 },
+        {
+          header: 'Decimales',
+          value: (row) => row.decimalPlaces,
+          format: 'integer',
+          width: 12,
+        },
+        {
+          header: 'Productos',
+          value: (row) => row._count.products,
+          format: 'integer',
+          total: true,
+        },
+        {
+          header: 'Variantes',
+          value: (row) => row._count.variants,
+          format: 'integer',
+          total: true,
+        },
+        { header: 'Estado', value: (row) => statusLabel(row.isActive), width: 12 },
+        { header: 'Creado', value: (row) => new Date(row.createdAt), format: 'datetime', width: 20 },
+      ],
+      rows,
+    });
+  }
+
+  async findUnits(query: CatalogQueryDto) {
+    const where = this.buildUnitWhere(query);
 
     const [rows, total] =
       await this.prisma.$transaction([
@@ -1124,50 +1416,22 @@ export class ProductsService {
     return warehouses;
   }
 
-  async findProducts(query: CatalogQueryDto) {
-    const where: Prisma.ProductWhereInput = {
+  private buildProductWhere(query: CatalogQueryDto): Prisma.ProductWhereInput {
+    return {
       deletedAt: null,
-
-      ...(query.isActive === undefined
-        ? {}
-        : {
-            isActive: query.isActive,
-          }),
-
+      ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
       ...(query.search
         ? {
             OR: [
-              {
-                code: {
-                  contains: query.search,
-                  mode: 'insensitive',
-                },
-              },
-              {
-                name: {
-                  contains: query.search,
-                  mode: 'insensitive',
-                },
-              },
+              { code: { contains: query.search, mode: 'insensitive' } },
+              { name: { contains: query.search, mode: 'insensitive' } },
               {
                 variants: {
                   some: {
                     deletedAt: null,
                     OR: [
-                      {
-                        sku: {
-                          contains:
-                            query.search,
-                          mode: 'insensitive',
-                        },
-                      },
-                      {
-                        name: {
-                          contains:
-                            query.search,
-                          mode: 'insensitive',
-                        },
-                      },
+                      { sku: { contains: query.search, mode: 'insensitive' } },
+                      { name: { contains: query.search, mode: 'insensitive' } },
                     ],
                   },
                 },
@@ -1176,6 +1440,214 @@ export class ProductsService {
           }
         : {}),
     };
+  }
+
+  async exportProducts(query: CatalogQueryDto): Promise<ExcelExportResult> {
+    const rows = await this.prisma.product.findMany({
+      where: this.buildProductWhere(query),
+      include: {
+        category: { select: { code: true, name: true } },
+        brand: { select: { code: true, name: true } },
+        supplier: { select: { legalName: true } },
+        partner: { select: { fullName: true } },
+        unitOfMeasure: { select: { code: true, name: true, symbol: true } },
+        branch: { select: { code: true, name: true } },
+        warehouse: { select: { code: true, name: true } },
+        variants: {
+          where: { deletedAt: null },
+          orderBy: [{ isDefault: 'desc' }, { sku: 'asc' }],
+          include: {
+            unitOfMeasure: { select: { code: true, name: true, symbol: true } },
+            barcodes: { orderBy: [{ isPrimary: 'desc' }, { barcode: 'asc' }] },
+            stocks: {
+              where: {
+                warehouse: {
+                  isActive: true,
+                  allowOperations: true,
+                  isSystem: false,
+                  branchId: { not: null },
+                },
+              },
+              select: { quantity: true, reservedQuantity: true },
+            },
+          },
+        },
+      },
+      orderBy: { name: 'asc' },
+    });
+
+    return createExcelExport('productos', {
+      worksheetName: 'Productos',
+      title: 'Catálogo de productos',
+      subtitle: exportSubtitle(
+        [query.search ? `Búsqueda: "${query.search}"` : '', query.isActive === undefined ? '' : statusLabel(query.isActive)]
+          .filter(Boolean)
+          .join(' · ') || undefined,
+      ),
+      totalLabel: `TOTAL (${rows.length} productos)`,
+      columns: [
+        { header: 'Código', value: (row) => row.code, width: 16 },
+        { header: 'Producto', value: (row) => row.name, width: 34 },
+        { header: 'Descripción', value: (row) => row.description, width: 40 },
+        {
+          header: 'Categoría',
+          value: (row) => row.category?.name ?? '',
+          width: 24,
+        },
+        { header: 'Marca', value: (row) => row.brand?.name ?? '', width: 20 },
+        {
+          header: 'Proveedor',
+          value: (row) => row.supplier?.legalName ?? '',
+          width: 26,
+        },
+        {
+          header: 'Socio',
+          value: (row) => row.partner?.fullName ?? '',
+          width: 26,
+        },
+        {
+          header: 'Unidad',
+          value: (row) => row.unitOfMeasure?.symbol ?? row.unitOfMeasure?.name ?? '',
+          width: 12,
+        },
+        {
+          header: 'Sucursal',
+          value: (row) =>
+            row.branch ? `${row.branch.code} - ${row.branch.name}` : '',
+          width: 24,
+        },
+        {
+          header: 'Almacén',
+          value: (row) =>
+            row.warehouse ? `${row.warehouse.code} - ${row.warehouse.name}` : '',
+          width: 24,
+        },
+        {
+          header: 'Precio compra',
+          value: (row) =>
+            row.purchasePrice !== null
+              ? Number(row.purchasePrice)
+              : row.variants[0]?.purchasePrice !== null &&
+                  row.variants[0]?.purchasePrice !== undefined
+                ? Number(row.variants[0].purchasePrice)
+                : null,
+          format: 'currency',
+        },
+        {
+          header: 'Ganancia',
+          value: (row) => (row.profitAmount !== null ? Number(row.profitAmount) : null),
+          format: 'currency',
+        },
+        {
+          header: '% Ganancia',
+          value: (row) =>
+            row.profitMarginPct !== null ? Number(row.profitMarginPct) : null,
+          format: 'percent',
+        },
+        {
+          header: 'Precio venta',
+          value: (row) =>
+            row.salePrice !== null
+              ? Number(row.salePrice)
+              : row.variants[0]?.salePrice !== null &&
+                  row.variants[0]?.salePrice !== undefined
+                ? Number(row.variants[0].salePrice)
+                : null,
+          format: 'currency',
+        },
+        {
+          header: 'Precio mínimo',
+          value: (row) => (row.minSalePrice !== null ? Number(row.minSalePrice) : null),
+          format: 'currency',
+        },
+        {
+          header: 'Variantes',
+          value: (row) => row.variants.length,
+          format: 'integer',
+        },
+        {
+          header: 'Stock total',
+          value: (row) =>
+            row.variants.reduce(
+              (sum, variant) =>
+                sum +
+                variant.stocks.reduce(
+                  (stockSum, stock) => stockSum + Number(stock.quantity),
+                  0,
+                ),
+              0,
+            ),
+          format: 'number',
+          total: true,
+        },
+        {
+          header: 'Stock reservado',
+          value: (row) =>
+            row.variants.reduce(
+              (sum, variant) =>
+                sum +
+                variant.stocks.reduce(
+                  (stockSum, stock) => stockSum + Number(stock.reservedQuantity),
+                  0,
+                ),
+              0,
+            ),
+          format: 'number',
+          total: true,
+        },
+        {
+          header: 'Stock disponible',
+          value: (row) =>
+            row.variants.reduce(
+              (sum, variant) =>
+                sum +
+                variant.stocks.reduce(
+                  (stockSum, stock) =>
+                    stockSum +
+                    Number(stock.quantity) -
+                    Number(stock.reservedQuantity),
+                  0,
+                ),
+              0,
+            ),
+          format: 'number',
+          total: true,
+        },
+        {
+          header: 'SKUs',
+          value: (row) => row.variants.map((variant) => variant.sku).join(', '),
+          width: 32,
+        },
+        {
+          header: 'Códigos de barras',
+          value: (row) =>
+            Array.from(
+              new Set(
+                row.variants.flatMap((variant) =>
+                  variant.barcodes.map((barcode) => barcode.barcode),
+                ),
+              ),
+            ).join(', '),
+          width: 32,
+        },
+        {
+          header: 'Estado',
+          value: (row) => (row.isActive ? statusLabel(row.status) : 'Inactivo'),
+          width: 12,
+        },
+        {
+          header: 'Creado',
+          value: (row) => new Date(row.createdAt),
+          format: 'datetime',
+          width: 20,
+        },
+      ],
+      rows,
+    });
+  }
+
+  async findProducts(query: CatalogQueryDto) {
+    const where = this.buildProductWhere(query);
 
     const [rows, total] =
       await this.prisma.$transaction([
@@ -1204,12 +1676,34 @@ export class ProductsService {
                 status: true,
               },
             },
+            partner: {
+              select: {
+                id: true,
+                fullName: true,
+                documentNumber: true,
+                status: true,
+              },
+            },
             unitOfMeasure: {
               select: {
                 id: true,
                 code: true,
                 name: true,
                 symbol: true,
+              },
+            },
+            branch: {
+              select: {
+                id: true,
+                code: true,
+                name: true,
+              },
+            },
+            warehouse: {
+              select: {
+                id: true,
+                code: true,
+                name: true,
               },
             },
             variants: {
@@ -1304,7 +1798,29 @@ export class ProductsService {
           category: true,
           brand: true,
           supplier: true,
+          partner: {
+            select: {
+              id: true,
+              fullName: true,
+              documentNumber: true,
+              status: true,
+            },
+          },
           unitOfMeasure: true,
+          branch: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+            },
+          },
+          warehouse: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+            },
+          },
           variants: {
             where: {
               deletedAt: null,
@@ -1436,6 +1952,38 @@ export class ProductsService {
       );
     }
 
+    if (dto.partnerId) {
+      await this.assertPartnerActive(
+        dto.partnerId,
+      );
+    }
+
+    if (dto.branchId) {
+      const branch = await this.prisma.branch.findFirst({
+        where: { id: dto.branchId, isActive: true },
+        select: { id: true },
+      });
+      if (!branch) {
+        throw new NotFoundError(
+          'BRANCH_NOT_FOUND',
+          'La sucursal no existe o está inactiva.',
+        );
+      }
+    }
+
+    if (dto.warehouseId) {
+      const warehouse = await this.prisma.warehouse.findFirst({
+        where: { id: dto.warehouseId, isActive: true, isSystem: false },
+        select: { id: true },
+      });
+      if (!warehouse) {
+        throw new NotFoundError(
+          'WAREHOUSE_NOT_FOUND',
+          'El almacén no existe o está inactivo.',
+        );
+      }
+    }
+
     const hasVariants = Boolean(dto.hasVariants);
     const initialStockValue =
       !hasVariants &&
@@ -1482,6 +2030,8 @@ export class ProductsService {
             dto.brandId ?? null,
           supplierId:
             dto.supplierId ?? null,
+          partnerId:
+            dto.partnerId ?? null,
           unitOfMeasureId:
             dto.unitOfMeasureId,
           branchId:
@@ -1582,6 +2132,22 @@ export class ProductsService {
         });
       }
 
+      if (createdProduct.partnerId) {
+        await this.syncPartnerProductPurchaseOnCreate(tx, {
+          partnerId: createdProduct.partnerId,
+          product: {
+            id: createdProduct.id,
+            code: createdProduct.code,
+            supplierId: createdProduct.supplierId,
+            purchasePrice: createdProduct.purchasePrice,
+            salePrice: createdProduct.salePrice,
+          },
+          defaultVariantId: targetVariants[0]?.id ?? null,
+          initialStockValue,
+          actorUserId: user.id,
+        });
+      }
+
       return tx.product.findUniqueOrThrow({
         where: {
           id: createdProduct.id,
@@ -1590,7 +2156,29 @@ export class ProductsService {
           category: true,
           brand: true,
           supplier: true,
+          partner: {
+            select: {
+              id: true,
+              fullName: true,
+              documentNumber: true,
+              status: true,
+            },
+          },
           unitOfMeasure: true,
+          branch: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+            },
+          },
+          warehouse: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+            },
+          },
           variants: {
             where: {
               deletedAt: null,
@@ -1650,6 +2238,38 @@ export class ProductsService {
       );
     }
 
+    if (dto.partnerId) {
+      await this.assertPartnerActive(
+        dto.partnerId,
+      );
+    }
+
+    if (dto.branchId) {
+      const branch = await this.prisma.branch.findFirst({
+        where: { id: dto.branchId, isActive: true },
+        select: { id: true },
+      });
+      if (!branch) {
+        throw new NotFoundError(
+          'BRANCH_NOT_FOUND',
+          'La sucursal no existe o está inactiva.',
+        );
+      }
+    }
+
+    if (dto.warehouseId) {
+      const warehouse = await this.prisma.warehouse.findFirst({
+        where: { id: dto.warehouseId, isActive: true, isSystem: false },
+        select: { id: true },
+      });
+      if (!warehouse) {
+        throw new NotFoundError(
+          'WAREHOUSE_NOT_FOUND',
+          'El almacén no existe o está inactivo.',
+        );
+      }
+    }
+
     const pricing = this.resolvePricing({
       purchasePrice: dto.purchasePrice,
       profitAmount: dto.profitAmount,
@@ -1657,8 +2277,14 @@ export class ProductsService {
       current: before,
     });
 
-    const row =
-      await this.prisma.product.update({
+    const pricingTouched =
+      dto.purchasePrice !== undefined ||
+      dto.profitAmount !== undefined ||
+      dto.profitMarginPct !== undefined ||
+      dto.minSalePrice !== undefined;
+
+    const row = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.product.update({
         where: {
           id,
         },
@@ -1697,11 +2323,39 @@ export class ProductsService {
                   dto.supplierId,
               }),
 
+          ...(dto.partnerId === undefined
+            ? {}
+            : {
+                partnerId:
+                  dto.partnerId,
+              }),
+
           ...(dto.unitOfMeasureId === undefined
             ? {}
             : {
                 unitOfMeasureId:
                   dto.unitOfMeasureId,
+              }),
+
+          ...(dto.branchId === undefined
+            ? {}
+            : {
+                branchId:
+                  dto.branchId,
+              }),
+
+          ...(dto.warehouseId === undefined
+            ? {}
+            : {
+                warehouseId:
+                  dto.warehouseId,
+              }),
+
+          ...(dto.imageUrl === undefined
+            ? {}
+            : {
+                imageUrl:
+                  dto.imageUrl,
               }),
 
           ...(pricing.purchasePrice === undefined
@@ -1750,67 +2404,96 @@ export class ProductsService {
           category: true,
           brand: true,
           supplier: true,
+          partner: {
+            select: {
+              id: true,
+              fullName: true,
+              documentNumber: true,
+              status: true,
+            },
+          },
           unitOfMeasure: true,
+          branch: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+            },
+          },
+          warehouse: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+            },
+          },
         },
       });
 
-    const pricingTouched =
-      dto.purchasePrice !== undefined ||
-      dto.profitAmount !== undefined ||
-      dto.profitMarginPct !== undefined ||
-      dto.minSalePrice !== undefined;
-
-    if (pricingTouched) {
-      const otherVariants = await this.prisma.productVariant.count({
-        where: {
-          productId: id,
-          deletedAt: null,
-          isDefault: false,
-        },
-      });
-
-      // En productos sin variantes los precios se editan a nivel de producto;
-      // se replica en la variante predeterminada para que el POS use los
-      // mismos valores.
-      if (otherVariants === 0) {
-        await this.prisma.productVariant.updateMany({
+      if (pricingTouched) {
+        const otherVariants = await tx.productVariant.count({
           where: {
             productId: id,
             deletedAt: null,
-            isDefault: true,
-          },
-          data: {
-            ...(pricing.purchasePrice === undefined
-              ? {}
-              : {
-                  purchasePrice: new Prisma.Decimal(pricing.purchasePrice),
-                }),
-            ...(pricing.profitMarginPct === undefined
-              ? {}
-              : {
-                  profitMarginPct: new Prisma.Decimal(
-                    pricing.profitMarginPct,
-                  ),
-                }),
-            ...(pricing.profitAmount === undefined
-              ? {}
-              : {
-                  profitAmount: new Prisma.Decimal(pricing.profitAmount),
-                }),
-            ...(pricing.salePrice === undefined
-              ? {}
-              : {
-                  salePrice: new Prisma.Decimal(pricing.salePrice),
-                }),
-            ...(dto.minSalePrice === undefined
-              ? {}
-              : {
-                  minSalePrice: new Prisma.Decimal(dto.minSalePrice),
-                }),
+            isDefault: false,
           },
         });
+
+        if (otherVariants === 0) {
+          await tx.productVariant.updateMany({
+            where: {
+              productId: id,
+              deletedAt: null,
+              isDefault: true,
+            },
+            data: {
+              ...(pricing.purchasePrice === undefined
+                ? {}
+                : {
+                    purchasePrice: new Prisma.Decimal(pricing.purchasePrice),
+                  }),
+              ...(pricing.profitMarginPct === undefined
+                ? {}
+                : {
+                    profitMarginPct: new Prisma.Decimal(
+                      pricing.profitMarginPct,
+                    ),
+                  }),
+              ...(pricing.profitAmount === undefined
+                ? {}
+                : {
+                    profitAmount: new Prisma.Decimal(pricing.profitAmount),
+                  }),
+              ...(pricing.salePrice === undefined
+                ? {}
+                : {
+                    salePrice: new Prisma.Decimal(pricing.salePrice),
+                  }),
+              ...(dto.minSalePrice === undefined
+                ? {}
+                : {
+                    minSalePrice: new Prisma.Decimal(dto.minSalePrice),
+                  }),
+            },
+          });
+        }
       }
-    }
+
+      await this.syncPartnerProductPurchaseOnUpdate(tx, {
+        previousPartnerId: before.partnerId ?? null,
+        nextPartnerId: dto.partnerId,
+        product: {
+          id: updated.id,
+          code: updated.code,
+          supplierId: updated.supplierId,
+          purchasePrice: updated.purchasePrice,
+          salePrice: updated.salePrice,
+        },
+        actorUserId: user.id,
+      });
+
+      return updated;
+    });
 
     await this.recordAudit(
       user,
@@ -1865,6 +2548,20 @@ export class ProductsService {
           status: isActive
             ? ProductStatus.ACTIVE
             : ProductStatus.INACTIVE,
+        },
+        include: {
+          category: true,
+          brand: true,
+          supplier: true,
+          partner: {
+            select: {
+              id: true,
+              fullName: true,
+              documentNumber: true,
+              status: true,
+            },
+          },
+          unitOfMeasure: true,
         },
       });
 
@@ -2496,6 +3193,26 @@ export class ProductsService {
       throw new NotFoundError(
         'SUPPLIER_NOT_FOUND',
         'El proveedor no existe o está inactivo.',
+      );
+    }
+  }
+
+  private async assertPartnerActive(
+    id: string,
+  ) {
+    const row =
+      await this.prisma.partner.findFirst({
+        where: {
+          id,
+          deletedAt: null,
+          status: 'ACTIVE',
+        },
+      });
+
+    if (!row) {
+      throw new NotFoundError(
+        'PARTNER_NOT_FOUND',
+        'El socio no existe o está inactivo.',
       );
     }
   }

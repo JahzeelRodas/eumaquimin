@@ -1,10 +1,11 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { requestMeta } from '../../common/utils/request-meta.util';
+import { sendExcelResponse } from '../../common/excel/excel-export.util';
 import { EmployeesService } from './employees.service';
 import {
   CreateEmployeeDto,
@@ -24,6 +25,20 @@ export class EmployeesController {
   @ApiOperation({ summary: 'Lista empleados dentro del alcance del usuario' })
   findAll(@CurrentUser() user: AuthenticatedUser, @Query() query: EmployeeQueryDto) {
     return this.employeesService.findAll(user, query);
+  }
+
+  @Get('export')
+  @RequirePermissions('employees.employee.read')
+  @ApiOperation({ summary: 'Exporta el listado de empleados a Excel' })
+  async exportEmployees(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: EmployeeQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.employeesService.exportEmployees(user, query),
+    );
   }
 
   @Get(':id')

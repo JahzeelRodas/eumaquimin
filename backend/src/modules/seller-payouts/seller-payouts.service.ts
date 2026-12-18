@@ -6,15 +6,40 @@ import {
 import {
   OrderStatus,
   PayoutPeriodType,
+  PaymentMethod,
   Prisma,
   SellerCommissionStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import {
+  createExcelExport,
+  exportSubtitle,
+  type ExcelExportResult,
+} from '../../common/excel/excel-export.util';
+import {
   CreateSellerPayoutDto,
   ListSellerPayoutsQueryDto,
   PreviewSellerPayoutQueryDto,
 } from './dto/seller-payout.dto';
+
+function periodTypeLabel(periodType: PayoutPeriodType): string {
+  const labels: Record<PayoutPeriodType, string> = {
+    DAY: 'Diario',
+    WEEK: 'Semanal',
+    MONTH: 'Mensual',
+    CUSTOM: 'Personalizado',
+  };
+  return labels[periodType] ?? periodType;
+}
+
+function paymentMethodLabel(method: PaymentMethod): string {
+  const labels: Record<PaymentMethod, string> = {
+    CASH: 'Efectivo',
+    QR: 'QR',
+    TRANSFER: 'Transferencia',
+  };
+  return labels[method] ?? method;
+}
 
 function roundMoney(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -301,6 +326,126 @@ export class SellerPayoutsService {
         totalPages: Math.max(1, Math.ceil(total / pageSize)),
       },
     };
+  }
+
+  async exportSellerPayouts(
+    query: ListSellerPayoutsQueryDto,
+  ): Promise<ExcelExportResult> {
+    const where: Prisma.SellerPayoutWhereInput = {
+      ...(query.sellerId ? { sellerId: query.sellerId } : {}),
+      ...(query.periodType ? { periodType: query.periodType } : {}),
+    };
+
+    const rows = await this.prisma.sellerPayout.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      include: {
+        seller: {
+          include: {
+            user: { select: { id: true, firstName: true, lastName: true } },
+          },
+        },
+        createdBy: {
+          select: { id: true, firstName: true, lastName: true },
+        },
+        _count: { select: { orders: true } },
+      },
+    });
+
+    const filters = [
+      query.sellerId
+        ? `Vendedor: ${
+            rows[0]
+              ? `${rows[0].seller.code} - ${rows[0].seller.user.firstName ?? ''} ${rows[0].seller.user.lastName ?? ''}`.trim()
+              : query.sellerId
+          }`
+        : '',
+      query.periodType
+        ? `Período: ${periodTypeLabel(query.periodType)}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    return createExcelExport('liquidaciones-vendedores', {
+      worksheetName: 'Liquidaciones',
+      title: 'Reporte de liquidaciones a vendedores',
+      subtitle: exportSubtitle(filters || undefined),
+      totalLabel: `TOTAL (${rows.length} liquidaciones)`,
+      columns: [
+        { header: 'Código', value: (row) => row.code, width: 20 },
+        {
+          header: 'Vendedor',
+          value: (row) =>
+            `${row.seller.code} - ${row.seller.user.firstName ?? ''} ${row.seller.user.lastName ?? ''}`.trim(),
+          width: 32,
+        },
+        {
+          header: 'Período',
+          value: (row) => periodTypeLabel(row.periodType),
+          width: 14,
+        },
+        {
+          header: 'Inicio período',
+          value: (row) => new Date(row.periodStart),
+          format: 'date',
+          width: 14,
+        },
+        {
+          header: 'Fin período',
+          value: (row) => new Date(row.periodEnd),
+          format: 'date',
+          width: 14,
+        },
+        {
+          header: '% Comisión',
+          value: (row) => Number(row.commissionPct),
+          format: 'percent',
+          width: 14,
+        },
+        {
+          header: 'Total ventas',
+          value: (row) => Number(row.salesTotal),
+          format: 'currency',
+          total: true,
+          width: 18,
+        },
+        {
+          header: 'Comisión',
+          value: (row) => Number(row.commissionAmount),
+          format: 'currency',
+          total: true,
+          width: 16,
+        },
+        {
+          header: 'Método de pago',
+          value: (row) => paymentMethodLabel(row.paymentMethod),
+          width: 16,
+        },
+        { header: 'Referencia', value: (row) => row.reference ?? '', width: 20 },
+        {
+          header: 'Ventas incluidas',
+          value: (row) => row._count.orders,
+          format: 'integer',
+          total: true,
+          width: 14,
+        },
+        {
+          header: 'Registrado por',
+          value: (row) =>
+            `${row.createdBy.firstName ?? ''} ${row.createdBy.lastName ?? ''}`.trim(),
+          width: 26,
+        },
+        { header: 'Notas', value: (row) => row.notes ?? '', width: 36 },
+        {
+          header: 'Registrado',
+          value: (row) => new Date(row.createdAt),
+          format: 'datetime',
+          width: 20,
+        },
+      ],
+      rows,
+    });
   }
 
   async findOne(id: string) {

@@ -28,6 +28,7 @@ const MONTH_LABELS = [
 const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   CASH: 'Efectivo',
   QR: 'QR',
+  TRANSFER:'Transferencia',
 };
 
 const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {

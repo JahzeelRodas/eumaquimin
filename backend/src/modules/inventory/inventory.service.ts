@@ -20,6 +20,11 @@ import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { allowedBranchIds } from '../../common/utils/branch-scope.util';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import {
+  createExcelExport,
+  exportSubtitle,
+  type ExcelExportResult,
+} from '../../common/excel/excel-export.util';
+import {
   AdjustStockDto,
   InventoryStockQueryDto,
 } from './dto/inventory.dto';
@@ -103,6 +108,105 @@ export class InventoryService {
       query.page,
       query.pageSize,
     );
+  }
+
+  async exportStock(
+    user: AuthenticatedUser,
+    query: InventoryStockQueryDto,
+  ): Promise<ExcelExportResult> {
+    const where = this.buildStockWhere(user, query);
+    const rows = where
+      ? await this.prisma.warehouseStock.findMany({
+          where,
+          include: stockInclude,
+          orderBy: [
+            { warehouse: { code: 'asc' } },
+            { variant: { sku: 'asc' } },
+          ],
+        })
+      : [];
+
+    const items = rows.map((row) => this.toView(row));
+    const filters: string[] = [];
+    if (query.search) filters.push(`Búsqueda: "${query.search}"`);
+    if (query.warehouseId) filters.push('Filtrado por almacén');
+
+    return createExcelExport('inventario-stock', {
+      worksheetName: 'Inventario',
+      title: 'Reporte de inventario por almacén',
+      subtitle: exportSubtitle(filters.join(' · ') || undefined),
+      totalLabel: `TOTAL (${items.length} registros)`,
+      columns: [
+        {
+          header: 'Sucursal',
+          value: (row) =>
+            row.warehouse.branch
+              ? `${row.warehouse.branch.code} - ${row.warehouse.branch.name}`
+              : '',
+          width: 26,
+        },
+        {
+          header: 'Almacén',
+          value: (row) => `${row.warehouse.code} - ${row.warehouse.name}`,
+          width: 28,
+        },
+        {
+          header: 'Código producto',
+          value: (row) => row.variant.product.code,
+          width: 18,
+        },
+        {
+          header: 'Producto',
+          value: (row) => row.variant.product.name,
+          width: 34,
+        },
+        { header: 'SKU', value: (row) => row.variant.sku, width: 20 },
+        { header: 'Variante', value: (row) => row.variant.name, width: 26 },
+        {
+          header: 'Unidad',
+          value: (row) =>
+            row.variant.unitOfMeasure
+              ? `${row.variant.unitOfMeasure.name} (${row.variant.unitOfMeasure.symbol})`
+              : '',
+          width: 18,
+        },
+        {
+          header: 'Cantidad',
+          value: (row) => Number(row.quantity),
+          format: 'number',
+          total: true,
+        },
+        {
+          header: 'Reservado',
+          value: (row) => Number(row.reservedQuantity),
+          format: 'number',
+          total: true,
+        },
+        {
+          header: 'Disponible',
+          value: (row) => Number(row.available),
+          format: 'number',
+          total: true,
+        },
+        {
+          header: 'Mínimo',
+          value: (row) => (row.minStockLevel === null ? null : Number(row.minStockLevel)),
+          format: 'number',
+        },
+        {
+          header: 'Máximo',
+          value: (row) => (row.maxStockLevel === null ? null : Number(row.maxStockLevel)),
+          format: 'number',
+        },
+        {
+          header: 'Actualizado',
+          value: (row) => new Date(row.updatedAt),
+          format: 'datetime',
+          width: 20,
+        },
+      ],
+      rows: items,
+    });
   }
 
   async findLowStock(

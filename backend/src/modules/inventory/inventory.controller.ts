@@ -5,13 +5,15 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { requestMeta } from '../../common/utils/request-meta.util';
+import { sendExcelResponse } from '../../common/excel/excel-export.util';
 import { AdjustStockDto, InventoryStockQueryDto } from './dto/inventory.dto';
 import { InventoryService } from './inventory.service';
 
@@ -29,6 +31,18 @@ export class InventoryController {
     @Query() query: InventoryStockQueryDto,
   ) {
     return this.inventoryService.findStock(user, query);
+  }
+
+  @Get('stock/export')
+  @RequirePermissions('inventory.stock.read')
+  @ApiOperation({ summary: 'Exporta las existencias de inventario a Excel.' })
+  async exportStock(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: InventoryStockQueryDto,
+    @Res() response: Response,
+  ) {
+    const result = await this.inventoryService.exportStock(user, query);
+    sendExcelResponse(response, result);
   }
 
   @Get('stock/low-stock')

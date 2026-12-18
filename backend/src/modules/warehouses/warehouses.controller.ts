@@ -1,10 +1,11 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { requestMeta } from '../../common/utils/request-meta.util';
+import { sendExcelResponse } from '../../common/excel/excel-export.util';
 import { WarehousesService } from './warehouses.service';
 import {
   CreateWarehouseDto,
@@ -24,6 +25,20 @@ export class WarehousesController {
   @ApiOperation({ summary: 'Lista almacenes dentro del alcance del usuario' })
   findAll(@CurrentUser() user: AuthenticatedUser, @Query() query: WarehouseQueryDto) {
     return this.warehousesService.findAll(user, query);
+  }
+
+  @Get('export')
+  @RequirePermissions('warehouses.warehouse.read')
+  @ApiOperation({ summary: 'Exporta el listado de almacenes a Excel' })
+  async exportWarehouses(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: WarehouseQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.warehousesService.exportWarehouses(user, query),
+    );
   }
 
   @Get(':id')

@@ -1,6 +1,5 @@
-
 import { Injectable } from '@nestjs/common';
-import { Prisma, type PartnerStatus } from '@prisma/client';
+import { OrderStatus, Prisma, type PartnerStatus } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { PHASE2_AUDIT_ACTIONS, ENTITY_TYPES } from '../../common/constants/metadata.constants';
@@ -13,6 +12,12 @@ import { buildPaginatedResult, type PaginatedResult } from '../../common/dto/pag
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
 import { redactFinancialFields, REDACTED_VALUE } from '../../common/utils/financial-redaction.util';
+import {
+  createExcelExport,
+  exportSubtitle,
+  statusLabel,
+  type ExcelExportResult,
+} from '../../common/excel/excel-export.util';
 import type {
   CreatePartnerDto,
   UpdateParticipationsDto,
@@ -23,6 +28,14 @@ import type {
   PartnerProductPurchaseQueryDto,
   UpdatePartnerProductPurchaseDto,
 } from './dto/partner-product-purchase.dto';
+import type {
+  CreatePartnerSettlementDto,
+  CreatePartnerWithdrawalDto,
+  PartnerPaymentMethod,
+  PartnerPeriodQueryDto,
+  PartnerPeriodType,
+  PartnerWithdrawalQueryDto,
+} from './dto/partner-operations.dto';
 
 const purchaseSummarySelect = {
   productId: true,
@@ -144,6 +157,75 @@ export interface PartnerCapitalSummary {
   movementsCount: number;
 }
 
+export interface PartnerProductSaleRow {
+  saleOrderItemId: string;
+  salesOrderId: string;
+  orderCode: string;
+  soldAt: Date;
+  productId: string;
+  productCode: string;
+  productName: string;
+  variantId: string;
+  sku: string;
+  quantitySold: number;
+  unitPrice: number | string;
+  discountPct: number | string;
+  discountAmount: number | string;
+  lineTotal: number | string;
+  partnerAmount: number | string;
+}
+
+export interface PartnerPeriodSalesReport {
+  partnerId: string;
+  partnerName: string;
+  periodType: PartnerPeriodType;
+  periodStart: Date;
+  periodEnd: Date;
+  sharePct: number;
+  assignedProductsCount: number;
+  summary: {
+    unitsSold: number;
+    grossSalesTotal: number | string;
+    payoutAmount: number | string;
+    settledAmount: number | string;
+    remainingPayout: number | string;
+    withdrawalsTotal: number | string;
+    netAfterWithdrawals: number | string;
+  };
+  items: PartnerProductSaleRow[];
+  withdrawals: PartnerWithdrawalView[];
+}
+
+export interface PartnerWithdrawalView {
+  id: string;
+  partnerId: string;
+  amount: number | string;
+  withdrawalDate: Date;
+  reason: string;
+  paymentMethod: PartnerPaymentMethod | string;
+  reference: string | null;
+  notes: string | null;
+  createdByUserId: string | null;
+  createdAt: Date;
+}
+
+export interface PartnerSettlementView {
+  id: string;
+  code: string;
+  partnerId: string;
+  periodType: PartnerPeriodType | string;
+  periodStart: Date;
+  periodEnd: Date;
+  grossSalesTotal: number | string;
+  payoutAmount: number | string;
+  withdrawalsInPeriod: number | string;
+  paymentMethod: PartnerPaymentMethod | string;
+  reference: string | null;
+  notes: string | null;
+  createdByUserId: string | null;
+  createdAt: Date;
+}
+
 @Injectable()
 export class PartnersService {
   constructor(
@@ -197,6 +279,140 @@ export class PartnersService {
       query.page,
       query.pageSize,
     );
+  }
+
+  async exportPartners(
+    query: { search?: string; status?: PartnerStatus },
+    options: { redactFinancial: boolean },
+  ): Promise<ExcelExportResult> {
+    const where: Prisma.PartnerWhereInput = {
+      deletedAt: null,
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.search
+        ? {
+            OR: [
+              { fullName: { contains: query.search, mode: 'insensitive' } },
+              { documentNumber: { contains: query.search, mode: 'insensitive' } },
+              { email: { contains: query.search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+
+    const now = new Date();
+    const rows = await this.prisma.partner.findMany({
+      where,
+      orderBy: { fullName: 'asc' },
+      include: {
+        participationHistory: {
+          where: { validTo: null, validFrom: { lte: now } },
+          orderBy: { validFrom: 'desc' },
+          take: 1,
+        },
+        productPurchases: {
+          where: { deletedAt: null },
+          select: purchaseSummarySelect,
+        },
+      },
+    });
+    const items = rows.map((row) => this.toView(row, options.redactFinancial));
+    const filters = [
+      query.search ? `Búsqueda: "${query.search}"` : '',
+      query.status ? `Estado: ${statusLabel(query.status)}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    return createExcelExport('socios', {
+      worksheetName: 'Socios',
+      title: 'Reporte de socios',
+      subtitle: exportSubtitle(filters || undefined),
+      totalLabel: `TOTAL (${items.length} socios)`,
+      columns: [
+        { header: 'Socio', value: (row) => row.fullName, width: 30 },
+        { header: 'Tipo documento', value: (row) => row.documentType ?? '', width: 16 },
+        { header: 'Documento', value: (row) => row.documentNumber ?? '', width: 18 },
+        { header: 'Correo', value: (row) => row.email ?? '', width: 28 },
+        { header: 'Teléfono', value: (row) => row.phone ?? '', width: 16 },
+        {
+          header: 'Participación %',
+          value: (row) =>
+            row.currentParticipationPct !== null && row.currentParticipationPct !== undefined
+              ? Number(row.currentParticipationPct)
+              : null,
+          format: 'percent',
+          align: 'right',
+        },
+        {
+          header: 'Capital comprometido',
+          value: (row) =>
+            typeof row.committedCapital === 'number'
+              ? row.committedCapital
+              : String(row.committedCapital ?? ''),
+          format: 'currency',
+          total: true,
+        },
+        {
+          header: 'Productos asignados',
+          value: (row) => row.purchaseSummary.productCount,
+          format: 'integer',
+        },
+        {
+          header: 'Compras registradas',
+          value: (row) => row.purchaseSummary.linesCount,
+          format: 'integer',
+          total: true,
+        },
+        {
+          header: 'Cantidad comprada',
+          value: (row) => row.purchaseSummary.quantity,
+          format: 'number',
+          total: true,
+        },
+        {
+          header: 'Invertido en productos',
+          value: (row) =>
+            typeof row.purchaseSummary.totalInvested === 'number'
+              ? row.purchaseSummary.totalInvested
+              : String(row.purchaseSummary.totalInvested ?? ''),
+          format: 'currency',
+          total: true,
+        },
+        {
+          header: 'Venta estimada',
+          value: (row) =>
+            typeof row.purchaseSummary.estimatedRevenue === 'number'
+              ? row.purchaseSummary.estimatedRevenue
+              : String(row.purchaseSummary.estimatedRevenue ?? ''),
+          format: 'currency',
+          total: true,
+        },
+        {
+          header: 'Ganancia estimada',
+          value: (row) =>
+            typeof row.purchaseSummary.estimatedProfit === 'number'
+              ? row.purchaseSummary.estimatedProfit
+              : String(row.purchaseSummary.estimatedProfit ?? ''),
+          format: 'currency',
+          total: true,
+        },
+        { header: 'Estado', value: (row) => statusLabel(row.status), width: 12 },
+        {
+          header: 'Fecha ingreso',
+          value: (row) => (row.joinedAt ? new Date(row.joinedAt) : null),
+          format: 'date',
+          width: 14,
+        },
+        {
+          header: 'Registrado',
+          value: (row) => new Date(row.createdAt),
+          format: 'datetime',
+          width: 20,
+        },
+        { header: 'Notas', value: (row) => row.notes ?? '', width: 36 },
+      ],
+      rows: items,
+    });
   }
 
   async findById(id: string, options: { redactFinancial: boolean }): Promise<PartnerView> {
@@ -572,6 +788,391 @@ export class PartnersService {
     };
   }
 
+  private async getSettledAmountInRange(
+    partnerId: string,
+    periodType: PartnerPeriodType,
+    periodStart: Date,
+    periodEnd: Date,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+  ): Promise<Prisma.Decimal> {
+    const rows = await db.partnerSettlement.findMany({
+      where: {
+        partnerId,
+        periodType,
+        periodStart: { lte: periodEnd },
+        periodEnd: { gte: periodStart },
+      },
+      select: { payoutAmount: true },
+    });
+
+    const total = rows.reduce(
+      (acc, row) => acc.plus(row.payoutAmount),
+      new Prisma.Decimal(0),
+    );
+    return total.toDecimalPlaces(2);
+  }
+
+  private async generateNextSettlementCode(
+    tx: Prisma.TransactionClient,
+  ): Promise<string> {
+    const latest = await tx.partnerSettlement.findFirst({
+      where: { code: { startsWith: 'LIQ-SOC-' } },
+      orderBy: { code: 'desc' },
+      select: { code: true },
+    });
+
+    let nextNumber = 1;
+    if (latest?.code) {
+      const match = /^LIQ-SOC-(\d+)$/.exec(latest.code);
+      if (match) {
+        nextNumber = Number(match[1]) + 1;
+      }
+    }
+
+    return `LIQ-SOC-${String(nextNumber).padStart(6, '0')}`;
+  }
+
+  async getPeriodProductSales(
+    partnerId: string,
+    query: PartnerPeriodQueryDto,
+    options: { redactFinancial: boolean },
+  ): Promise<PartnerPeriodSalesReport> {
+    const partner = await this.findRow(partnerId);
+    const { periodStart, periodEnd } = this.resolvePeriodRange(query);
+    const sharePct = query.sharePct !== undefined ? this.round(query.sharePct, 2) : 100;
+
+    const assignedProducts = await this.prisma.product.findMany({
+      where: { partnerId, deletedAt: null },
+      select: { id: true },
+    });
+    const productIds = assignedProducts.map((item) => item.id);
+
+    const [saleItems, withdrawalsRows, settledDecimal] = await Promise.all([
+      productIds.length > 0
+        ? this.prisma.salesOrderItem.findMany({
+            where: {
+              variant: {
+                productId: { in: productIds },
+              },
+              salesOrder: {
+                status: OrderStatus.CONFIRMED,
+                confirmedAt: {
+                  gte: periodStart,
+                  lte: periodEnd,
+                },
+              },
+            },
+            orderBy: { createdAt: 'desc' },
+            select: {
+              id: true,
+              quantity: true,
+              unitPrice: true,
+              discountPct: true,
+              discountAmount: true,
+              total: true,
+              salesOrder: {
+                select: {
+                  id: true,
+                  code: true,
+                  confirmedAt: true,
+                  orderDate: true,
+                },
+              },
+              variant: {
+                select: {
+                  id: true,
+                  sku: true,
+                  product: {
+                    select: {
+                      id: true,
+                      code: true,
+                      name: true,
+                    },
+                  },
+                },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      this.prisma.partnerWithdrawal.findMany({
+        where: {
+          partnerId,
+          withdrawalDate: {
+            gte: periodStart,
+            lte: periodEnd,
+          },
+        },
+        orderBy: [{ withdrawalDate: 'desc' }, { createdAt: 'desc' }],
+      }),
+      this.getSettledAmountInRange(partnerId, query.periodType, periodStart, periodEnd),
+    ]);
+
+    let unitsSold = 0;
+    let grossSalesTotal = 0;
+    let payoutAmount = 0;
+
+    const items: PartnerProductSaleRow[] = saleItems.map((row) => {
+      const qty = Number(row.quantity);
+      const itemDiscountAmount = Number(row.discountAmount);
+      // row.total ya contempla el descuento aplicado por el vendedor en el ítem del producto.
+      const netLineTotal = Number(row.total);
+      const partnerRowAmount = this.round((netLineTotal * sharePct) / 100, 2);
+
+      unitsSold += qty;
+      grossSalesTotal += netLineTotal;
+      payoutAmount += partnerRowAmount;
+
+      return {
+        saleOrderItemId: row.id,
+        salesOrderId: row.salesOrder.id,
+        orderCode: row.salesOrder.code,
+        soldAt: row.salesOrder.confirmedAt ?? row.salesOrder.orderDate,
+        productId: row.variant.product.id,
+        productCode: row.variant.product.code,
+        productName: row.variant.product.name,
+        variantId: row.variant.id,
+        sku: row.variant.sku,
+        quantitySold: this.round(qty, 4),
+        unitPrice: options.redactFinancial ? REDACTED_VALUE : Number(row.unitPrice),
+        discountPct: Number(row.discountPct),
+        discountAmount: options.redactFinancial
+          ? REDACTED_VALUE
+          : this.round(itemDiscountAmount, 2),
+        lineTotal: options.redactFinancial ? REDACTED_VALUE : this.round(netLineTotal, 2),
+        partnerAmount: options.redactFinancial ? REDACTED_VALUE : partnerRowAmount,
+      };
+    });
+
+    const withdrawalsTotal = withdrawalsRows.reduce(
+      (sum, w) => sum + Number(w.amount),
+      0,
+    );
+    const roundedGross = this.round(grossSalesTotal, 2);
+    const roundedPayout = this.round(payoutAmount, 2);
+    const roundedSettled = this.round(Number(settledDecimal), 2);
+    const roundedRemaining = this.round(Math.max(0, roundedPayout - roundedSettled), 2);
+    const roundedWithdrawals = this.round(withdrawalsTotal, 2);
+    const netAfterWithdrawals = this.round(roundedPayout - roundedWithdrawals, 2);
+
+    return {
+      partnerId: partner.id,
+      partnerName: partner.fullName,
+      periodType: query.periodType,
+      periodStart,
+      periodEnd,
+      sharePct,
+      assignedProductsCount: productIds.length,
+      summary: {
+        unitsSold: this.round(unitsSold, 4),
+        grossSalesTotal: options.redactFinancial ? REDACTED_VALUE : roundedGross,
+        payoutAmount: options.redactFinancial ? REDACTED_VALUE : roundedPayout,
+        settledAmount: options.redactFinancial ? REDACTED_VALUE : roundedSettled,
+        remainingPayout: options.redactFinancial ? REDACTED_VALUE : roundedRemaining,
+        withdrawalsTotal: options.redactFinancial ? REDACTED_VALUE : roundedWithdrawals,
+        netAfterWithdrawals: options.redactFinancial ? REDACTED_VALUE : netAfterWithdrawals,
+      },
+      items,
+      withdrawals: withdrawalsRows.map((w) => this.toWithdrawalView(w, options.redactFinancial)),
+    };
+  }
+
+  async listWithdrawals(
+    partnerId: string,
+    query: PartnerWithdrawalQueryDto,
+    options: { redactFinancial: boolean },
+  ): Promise<PaginatedResult<PartnerWithdrawalView>> {
+    await this.findRow(partnerId);
+
+    const from = query.from ? new Date(`${query.from.slice(0, 10)}T00:00:00.000Z`) : undefined;
+    const to = query.to ? new Date(`${query.to.slice(0, 10)}T23:59:59.999Z`) : undefined;
+
+    if ((from && Number.isNaN(from.getTime())) || (to && Number.isNaN(to.getTime()))) {
+      throw new BusinessRuleError(
+        'PARTNER_WITHDRAWAL_DATE_INVALID',
+        'El rango de fechas no es válido.',
+      );
+    }
+
+    const where: Prisma.PartnerWithdrawalWhereInput = {
+      partnerId,
+      ...(from || to
+        ? {
+            withdrawalDate: {
+              ...(from ? { gte: from } : {}),
+              ...(to ? { lte: to } : {}),
+            },
+          }
+        : {}),
+    };
+
+    const [rows, total] = await this.prisma.$transaction([
+      this.prisma.partnerWithdrawal.findMany({
+        where,
+        orderBy: [{ withdrawalDate: 'desc' }, { createdAt: 'desc' }],
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+      }),
+      this.prisma.partnerWithdrawal.count({ where }),
+    ]);
+
+    return buildPaginatedResult(
+      rows.map((row) => this.toWithdrawalView(row, options.redactFinancial)),
+      total,
+      query.page,
+      query.pageSize,
+    );
+  }
+
+  async createWithdrawal(
+    actor: AuthenticatedUser,
+    partnerId: string,
+    dto: CreatePartnerWithdrawalDto,
+    meta: RequestMeta,
+  ): Promise<PartnerWithdrawalView> {
+    await this.findRow(partnerId);
+
+    const withdrawalDate = dto.withdrawalDate
+      ? new Date(`${dto.withdrawalDate.slice(0, 10)}T00:00:00.000Z`)
+      : new Date();
+    if (Number.isNaN(withdrawalDate.getTime())) {
+      throw new BusinessRuleError(
+        'PARTNER_WITHDRAWAL_DATE_INVALID',
+        'La fecha del retiro no es válida.',
+      );
+    }
+
+    const created = await this.prisma.partnerWithdrawal.create({
+      data: {
+        partnerId,
+        amount: new Prisma.Decimal(dto.amount).toDecimalPlaces(2),
+        withdrawalDate,
+        reason: dto.reason,
+        paymentMethod: dto.paymentMethod ?? 'CASH',
+        reference: dto.reference || null,
+        notes: dto.notes || null,
+        createdByUserId: actor.id,
+      },
+    });
+
+    const view = this.toWithdrawalView(created, false);
+
+    await this.audit.record({
+      actorUserId: actor.id,
+      action: 'PARTNER_WITHDRAWAL_CREATED',
+      entityType: ENTITY_TYPES.partner,
+      entityId: partnerId,
+      afterData: view,
+      ...meta,
+    });
+
+    return view;
+  }
+
+  async listSettlements(
+    partnerId: string,
+    query: { page: number; pageSize: number },
+    options: { redactFinancial: boolean },
+  ): Promise<PaginatedResult<PartnerSettlementView>> {
+    await this.findRow(partnerId);
+
+    const where: Prisma.PartnerSettlementWhereInput = { partnerId };
+    const [rows, total] = await this.prisma.$transaction([
+      this.prisma.partnerSettlement.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+      }),
+      this.prisma.partnerSettlement.count({ where }),
+    ]);
+
+    return buildPaginatedResult(
+      rows.map((row) => this.toSettlementView(row, options.redactFinancial)),
+      total,
+      query.page,
+      query.pageSize,
+    );
+  }
+
+  async createSettlement(
+    actor: AuthenticatedUser,
+    partnerId: string,
+    dto: CreatePartnerSettlementDto,
+    meta: RequestMeta,
+  ): Promise<PartnerSettlementView> {
+    await this.findRow(partnerId);
+    const report = await this.getPeriodProductSales(partnerId, dto, {
+      redactFinancial: false,
+    });
+
+    const grossSalesTotal = new Prisma.Decimal(
+      Number(report.summary.grossSalesTotal) || 0,
+    ).toDecimalPlaces(2);
+    const totalPeriodPayout = new Prisma.Decimal(
+      Number(report.summary.payoutAmount) || 0,
+    ).toDecimalPlaces(2);
+    const withdrawalsInPeriod = new Prisma.Decimal(
+      Number(report.summary.withdrawalsTotal) || 0,
+    ).toDecimalPlaces(2);
+
+    if (totalPeriodPayout.lessThanOrEqualTo(0)) {
+      throw new BusinessRuleError(
+        'PARTNER_SETTLEMENT_ZERO',
+        'No hay monto a pagar sobre ventas de productos asignados en el período seleccionado.',
+      );
+    }
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const alreadySettled = await this.getSettledAmountInRange(
+        partnerId,
+        dto.periodType,
+        report.periodStart,
+        report.periodEnd,
+        tx,
+      );
+      const remainingPayout = totalPeriodPayout.minus(alreadySettled).toDecimalPlaces(2);
+
+      if (remainingPayout.lessThanOrEqualTo(0)) {
+        throw new BusinessRuleError(
+          'PARTNER_SETTLEMENT_ALREADY_SETTLED',
+          'El monto correspondiente a este período ya fue liquidado en su totalidad.',
+        );
+      }
+
+      const code = await this.generateNextSettlementCode(tx);
+
+      return tx.partnerSettlement.create({
+        data: {
+          code,
+          partnerId,
+          periodType: dto.periodType,
+          periodStart: report.periodStart,
+          periodEnd: report.periodEnd,
+          grossSalesTotal,
+          payoutAmount: remainingPayout,
+          withdrawalsInPeriod,
+          paymentMethod: dto.paymentMethod,
+          reference: dto.reference || null,
+          notes: dto.notes || null,
+          createdByUserId: actor.id,
+        },
+      });
+    });
+
+    const view = this.toSettlementView(created, false);
+
+    await this.audit.record({
+      actorUserId: actor.id,
+      action: 'PARTNER_SETTLEMENT_CREATED',
+      entityType: ENTITY_TYPES.partner,
+      entityId: partnerId,
+      afterData: view,
+      ...meta,
+    });
+
+    return view;
+  }
+
   async listProductPurchases(
     partnerId: string,
     query: PartnerProductPurchaseQueryDto,
@@ -824,6 +1425,136 @@ export class PartnersService {
     });
 
     return { id, deleted: true };
+  }
+
+  private resolvePeriodRange(query: PartnerPeriodQueryDto): {
+    periodStart: Date;
+    periodEnd: Date;
+  } {
+    if (query.periodType === 'CUSTOM') {
+      if (!query.from || !query.to) {
+        throw new BusinessRuleError(
+          'PARTNER_PERIOD_RANGE_REQUIRED',
+          'Las fechas "from" y "to" son obligatorias para el período personalizado.',
+        );
+      }
+      const periodStart = new Date(`${query.from.slice(0, 10)}T00:00:00.000Z`);
+      const periodEnd = new Date(`${query.to.slice(0, 10)}T23:59:59.999Z`);
+      if (
+        Number.isNaN(periodStart.getTime()) ||
+        Number.isNaN(periodEnd.getTime()) ||
+        periodStart > periodEnd
+      ) {
+        throw new BusinessRuleError(
+          'PARTNER_PERIOD_RANGE_INVALID',
+          'El rango de fechas personalizado no es válido.',
+        );
+      }
+      return { periodStart, periodEnd };
+    }
+
+    const baseDate = query.anchorDate
+      ? new Date(`${query.anchorDate.slice(0, 10)}T12:00:00.000Z`)
+      : new Date();
+    if (Number.isNaN(baseDate.getTime())) {
+      throw new BusinessRuleError(
+        'PARTNER_PERIOD_ANCHOR_INVALID',
+        'La fecha de referencia no es válida.',
+      );
+    }
+
+    const year = baseDate.getUTCFullYear();
+    const month = baseDate.getUTCMonth();
+    const day = baseDate.getUTCDate();
+
+    if (query.periodType === 'DAY') {
+      return {
+        periodStart: new Date(Date.UTC(year, month, day, 0, 0, 0, 0)),
+        periodEnd: new Date(Date.UTC(year, month, day, 23, 59, 59, 999)),
+      };
+    }
+
+    if (query.periodType === 'WEEK') {
+      const weekday = baseDate.getUTCDay();
+      const diffToMonday = weekday === 0 ? -6 : 1 - weekday;
+      const monday = day + diffToMonday;
+      return {
+        periodStart: new Date(Date.UTC(year, month, monday, 0, 0, 0, 0)),
+        periodEnd: new Date(Date.UTC(year, month, monday + 6, 23, 59, 59, 999)),
+      };
+    }
+
+    const lastDayOfMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    return {
+      periodStart: new Date(Date.UTC(year, month, 1, 0, 0, 0, 0)),
+      periodEnd: new Date(Date.UTC(year, month, lastDayOfMonth, 23, 59, 59, 999)),
+    };
+  }
+
+  private toWithdrawalView(
+    row: {
+      id: string;
+      partnerId: string;
+      amount: Prisma.Decimal;
+      withdrawalDate: Date;
+      reason: string;
+      paymentMethod: string;
+      reference: string | null;
+      notes: string | null;
+      createdByUserId: string | null;
+      createdAt: Date;
+    },
+    redactFinancial: boolean,
+  ): PartnerWithdrawalView {
+    return {
+      id: row.id,
+      partnerId: row.partnerId,
+      amount: redactFinancial ? REDACTED_VALUE : Number(row.amount),
+      withdrawalDate: row.withdrawalDate,
+      reason: row.reason,
+      paymentMethod: row.paymentMethod,
+      reference: row.reference,
+      notes: row.notes,
+      createdByUserId: row.createdByUserId,
+      createdAt: row.createdAt,
+    };
+  }
+
+  private toSettlementView(
+    row: {
+      id: string;
+      code: string;
+      partnerId: string;
+      periodType: string;
+      periodStart: Date;
+      periodEnd: Date;
+      grossSalesTotal: Prisma.Decimal;
+      payoutAmount: Prisma.Decimal;
+      withdrawalsInPeriod: Prisma.Decimal;
+      paymentMethod: string;
+      reference: string | null;
+      notes: string | null;
+      createdByUserId: string | null;
+      createdAt: Date;
+    },
+    redactFinancial: boolean,
+  ): PartnerSettlementView {
+    return {
+      id: row.id,
+      code: row.code,
+      partnerId: row.partnerId,
+      periodType: row.periodType,
+      periodStart: row.periodStart,
+      periodEnd: row.periodEnd,
+      grossSalesTotal: redactFinancial ? REDACTED_VALUE : Number(row.grossSalesTotal),
+      payoutAmount: redactFinancial ? REDACTED_VALUE : Number(row.payoutAmount),
+      withdrawalsInPeriod: redactFinancial ? REDACTED_VALUE : Number(row.withdrawalsInPeriod),
+      paymentMethod: row.paymentMethod,
+      reference: row.reference,
+      notes: row.notes,
+      createdByUserId: row.createdByUserId,
+      createdAt: row.createdAt,
+    };
   }
 
   private async resolvePurchaseContext(

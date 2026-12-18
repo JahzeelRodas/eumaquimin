@@ -312,6 +312,12 @@ export class CreateProductDto {
   @IsUUID()
   supplierId?: string | null;
 
+  @ApiPropertyOptional({ format: 'uuid', nullable: true, description: 'Socio asignado al producto' })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsUUID()
+  partnerId?: string | null;
+
   @ApiProperty({ format: 'uuid' })
   @IsUUID()
   unitOfMeasureId!: string;
@@ -416,6 +422,12 @@ export class UpdateProductDto {
   @ValidateIf((_, value) => value !== null)
   @IsUUID()
   supplierId?: string | null;
+
+  @ApiPropertyOptional({ format: 'uuid', nullable: true, description: 'Socio asignado al producto' })
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @IsUUID()
+  partnerId?: string | null;
 
   @ApiPropertyOptional({ format: 'uuid' })
   @IsOptional()

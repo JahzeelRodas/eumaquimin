@@ -1,4 +1,3 @@
-
 import {
   Body,
   Controller,
@@ -9,14 +8,16 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { requestMeta } from '../../common/utils/request-meta.util';
+import { sendExcelResponse } from '../../common/excel/excel-export.util';
 
 import {
   CatalogQueryDto,
@@ -49,6 +50,19 @@ export class ProductsController {
   @ApiOperation({ summary: 'Lista categorías y subcategorías' })
   findCategories(@Query() query: CatalogQueryDto) {
     return this.productsService.findCategories(query);
+  }
+
+  @Get('categories/export')
+  @RequirePermissions('products.category.read')
+  @ApiOperation({ summary: 'Exporta las categorías a Excel' })
+  async exportCategories(
+    @Query() query: CatalogQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.productsService.exportCategories(query),
+    );
   }
 
   @Get('categories/:id')
@@ -103,6 +117,19 @@ export class ProductsController {
     return this.productsService.findBrands(query);
   }
 
+  @Get('brands/export')
+  @RequirePermissions('products.brand.read')
+  @ApiOperation({ summary: 'Exporta las marcas a Excel' })
+  async exportBrands(
+    @Query() query: CatalogQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.productsService.exportBrands(query),
+    );
+  }
+
   @Get('brands/:id')
   @RequirePermissions('products.brand.read')
   @ApiOperation({ summary: 'Consulta una marca' })
@@ -155,6 +182,19 @@ export class ProductsController {
     return this.productsService.findUnits(query);
   }
 
+  @Get('units/export')
+  @RequirePermissions('products.uom.read')
+  @ApiOperation({ summary: 'Exporta las unidades de medida a Excel' })
+  async exportUnits(
+    @Query() query: CatalogQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.productsService.exportUnits(query),
+    );
+  }
+
   @Get('units/:id')
   @RequirePermissions('products.uom.read')
   @ApiOperation({ summary: 'Consulta una unidad de medida' })
@@ -194,6 +234,19 @@ export class ProductsController {
   @ApiOperation({ summary: 'Lista productos del catálogo' })
   findProducts(@Query() query: CatalogQueryDto) {
     return this.productsService.findProducts(query);
+  }
+
+  @Get('products/export')
+  @RequirePermissions('products.product.read')
+  @ApiOperation({ summary: 'Exporta el catálogo de productos a Excel' })
+  async exportProducts(
+    @Query() query: CatalogQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.productsService.exportProducts(query),
+    );
   }
 
   @Get('products/:id')
@@ -329,3 +382,4 @@ export class ProductsController {
     return this.productsService.deleteBarcode(user, id, requestMeta(request));
   }
 }
+

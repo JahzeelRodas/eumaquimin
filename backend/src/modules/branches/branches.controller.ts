@@ -1,10 +1,11 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { requestMeta } from '../../common/utils/request-meta.util';
+import { sendExcelResponse } from '../../common/excel/excel-export.util';
 import { BranchesService } from './branches.service';
 import { BranchQueryDto } from './dto/branch-query.dto';
 import { CreateBranchDto, UpdateBranchDto, UpdateBranchStatusDto } from './dto/branch.dto';
@@ -25,6 +26,23 @@ export class BranchesController {
       search: query.search,
       isActive: query.isActive,
     });
+  }
+
+  @Get('export')
+  @RequirePermissions('branches.branch.read')
+  @ApiOperation({ summary: 'Exporta el listado de sucursales a Excel' })
+  async exportBranches(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: BranchQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.branchesService.exportBranches(user, {
+        search: query.search,
+        isActive: query.isActive,
+      }),
+    );
   }
 
   @Get(':id')

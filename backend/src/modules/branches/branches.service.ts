@@ -12,6 +12,12 @@ import { buildPaginatedResult, type PaginatedResult } from '../../common/dto/pag
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { allowedBranchIds } from '../../common/utils/branch-scope.util';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
+import {
+  createExcelExport,
+  exportSubtitle,
+  statusLabel,
+  type ExcelExportResult,
+} from '../../common/excel/excel-export.util';
 import type { CreateBranchDto, UpdateBranchDto } from './dto/branch.dto';
 
 export interface BranchView {
@@ -33,12 +39,12 @@ export class BranchesService {
     private readonly audit: AuditService,
   ) {}
 
-  async findAll(
+  private buildListWhere(
     user: AuthenticatedUser,
-    query: { page: number; pageSize: number; search?: string; isActive?: boolean },
-  ): Promise<PaginatedResult<BranchView>> {
+    query: { search?: string; isActive?: boolean },
+  ): Prisma.BranchWhereInput {
     const scope = allowedBranchIds(user);
-    const where: Prisma.BranchWhereInput = {
+    return {
       ...(scope ? { id: { in: scope } } : {}),
       ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
       ...(query.search
@@ -50,6 +56,13 @@ export class BranchesService {
           }
         : {}),
     };
+  }
+
+  async findAll(
+    user: AuthenticatedUser,
+    query: { page: number; pageSize: number; search?: string; isActive?: boolean },
+  ): Promise<PaginatedResult<BranchView>> {
+    const where = this.buildListWhere(user, query);
 
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.branch.findMany({
@@ -68,6 +81,60 @@ export class BranchesService {
       query.page,
       query.pageSize,
     );
+  }
+
+  async exportBranches(
+    user: AuthenticatedUser,
+    query: { search?: string; isActive?: boolean },
+  ): Promise<ExcelExportResult> {
+    const where = this.buildListWhere(user, query);
+    const rows = await this.prisma.branch.findMany({
+      where,
+      orderBy: { code: 'asc' },
+      include: { _count: { select: { warehouses: true } } },
+    });
+    const items = rows.map((row) => this.toView(row));
+
+    const filters = [
+      query.search ? `Búsqueda: "${query.search}"` : '',
+      query.isActive === undefined
+        ? ''
+        : `Estado: ${statusLabel(query.isActive)}`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    return createExcelExport('sucursales', {
+      worksheetName: 'Sucursales',
+      title: 'Reporte de sucursales',
+      subtitle: exportSubtitle(filters || undefined),
+      totalLabel: `TOTAL (${items.length} sucursales)`,
+      columns: [
+        { header: 'Código', value: (row) => row.code, width: 14 },
+        { header: 'Nombre', value: (row) => row.name, width: 30 },
+        { header: 'Dirección', value: (row) => row.address ?? '', width: 34 },
+        { header: 'Teléfono', value: (row) => row.phone ?? '', width: 16 },
+        {
+          header: 'Almacenes',
+          value: (row) => row.warehousesCount,
+          format: 'integer',
+          total: true,
+          width: 12,
+        },
+        {
+          header: 'Estado',
+          value: (row) => statusLabel(row.isActive),
+          width: 12,
+        },
+        {
+          header: 'Registrado',
+          value: (row) => new Date(row.createdAt),
+          format: 'datetime',
+          width: 20,
+        },
+      ],
+      rows: items,
+    });
   }
 
   async findById(user: AuthenticatedUser, id: string): Promise<BranchView> {

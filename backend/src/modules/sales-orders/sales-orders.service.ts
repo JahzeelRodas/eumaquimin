@@ -21,6 +21,12 @@ import {
 } from '../../common/dto/pagination-query.dto';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
+import {
+  createExcelExport,
+  exportSubtitle,
+  statusLabel,
+  type ExcelExportResult,
+} from '../../common/excel/excel-export.util';
 import { ConfirmSalesOrderDto } from './dto/confirm-sales-order.dto';
 import {
   CreateSalesOrderCustomerDto,
@@ -251,41 +257,65 @@ export class SalesOrdersService {
     return variants;
   }
 
+  /**
+   * Calcula el importe final del ítem aplicando el descuento por producto:
+   * si el producto se vende a 10 Bs y se descuentan 2 Bs, se registra 8 Bs en `total`.
+   */
   private calculateItem(item: CreateSalesOrderDto['items'][number]) {
     const quantity = new Prisma.Decimal(item.quantity);
     const unitPrice = new Prisma.Decimal(item.unitPrice);
     const grossExact = quantity.mul(unitPrice);
     const gross = grossExact.toDecimalPlaces(2);
 
-    let total: Prisma.Decimal;
+    if (gross.lessThan(0)) {
+      throw new BusinessRuleError(
+        'SALES_ITEM_SUBTOTAL_INVALID',
+        'El subtotal de la línea no puede ser negativo.',
+        { variantId: item.variantId },
+      );
+    }
+
     let discountAmount: Prisma.Decimal;
+    let total: Prisma.Decimal;
 
     if (item.discountAmount !== undefined) {
       discountAmount = new Prisma.Decimal(item.discountAmount).toDecimalPlaces(2);
+      if (discountAmount.lessThan(0)) {
+        throw new BusinessRuleError(
+          'SALES_DISCOUNT_INVALID',
+          'El descuento no puede ser negativo.',
+          { variantId: item.variantId },
+        );
+      }
       if (discountAmount.greaterThan(gross)) {
         throw new BusinessRuleError(
           'SALES_DISCOUNT_EXCEEDS_LINE',
           'El descuento no puede superar el subtotal de la línea.',
           {
             variantId: item.variantId,
-            lineSubtotal: gross.toString(),
-            discountAmount: discountAmount.toString(),
+            lineSubtotal: gross.toFixed(2),
+            discountAmount: discountAmount.toFixed(2),
           },
         );
       }
       total = gross.minus(discountAmount).toDecimalPlaces(2);
     } else {
       const legacyDiscountPct = new Prisma.Decimal(item.discountPct ?? 0);
-      const factor = new Prisma.Decimal(100).minus(legacyDiscountPct).div(100);
-      total = grossExact.mul(factor).toDecimalPlaces(2);
-      if (total.lessThan(0)) {
+      if (legacyDiscountPct.lessThan(0) || legacyDiscountPct.greaterThan(100)) {
         throw new BusinessRuleError(
-          'SALES_DISCOUNT_EXCEEDS_LINE',
-          'El descuento no puede superar el subtotal de la línea.',
+          'SALES_DISCOUNT_PCT_INVALID',
+          'El porcentaje de descuento debe estar entre 0 y 100.',
           { variantId: item.variantId },
         );
       }
+      const factor = new Prisma.Decimal(100).minus(legacyDiscountPct).div(100);
+      const rawTotal = grossExact.mul(factor).toDecimalPlaces(2);
+      total = rawTotal.lessThan(0) ? new Prisma.Decimal(0) : rawTotal;
       discountAmount = gross.minus(total).toDecimalPlaces(2);
+      if (discountAmount.greaterThan(gross)) {
+        discountAmount = gross;
+        total = new Prisma.Decimal(0);
+      }
     }
 
     const discountPct = gross.greaterThan(0)
@@ -348,10 +378,9 @@ export class SalesOrdersService {
         total: line.total,
       };
     });
-    const subtotal = decimalItems.reduce(
-      (sum, item) => sum.plus(item.total),
-      new Prisma.Decimal(0),
-    ).toDecimalPlaces(2);
+    const subtotal = decimalItems
+      .reduce((sum, item) => sum.plus(item.total), new Prisma.Decimal(0))
+      .toDecimalPlaces(2);
     return { items: decimalItems, subtotal, tax: new Prisma.Decimal(0), total: subtotal };
   }
 
@@ -421,37 +450,58 @@ export class SalesOrdersService {
 
   private async generateSalesOrderCode(
     transaction: Prisma.TransactionClient,
+    sellerId: string,
   ): Promise<string> {
     await transaction.$queryRaw<Array<{ locked: boolean }>>`
       SELECT
         pg_advisory_xact_lock(
-          hashtext('eumaquimin:sales-order-code')::bigint
+          hashtext(${`eumaquimin:sales-order-code:${sellerId}`})::bigint
         ) IS NULL AS locked
     `;
 
+    const seller = await transaction.seller.findUnique({
+      where: { id: sellerId },
+      select: { id: true, code: true },
+    });
+
+    const rawTag = seller?.code
+      ? seller.code.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()
+      : sellerId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase();
+    const sellerTag = rawTag || 'VND';
+
     const rows = await transaction.salesOrder.findMany({
       where: {
-        code: { startsWith: 'VTA-' },
+        sellerId,
       },
       select: {
         code: true,
       },
     });
 
+    const scopedPattern = new RegExp(`^VTA-${sellerTag}-(\\d+)$`, 'i');
+    const legacyPattern = /^VTA-(\d+)$/i;
     let maximum = 0;
 
     for (const row of rows) {
-      const match = /^VTA-(\d+)$/.exec(row.code);
+      const scopedMatch = scopedPattern.exec(row.code);
+      if (scopedMatch) {
+        maximum = Math.max(maximum, Number(scopedMatch[1]));
+        continue;
+      }
 
-      if (match) {
-        maximum = Math.max(maximum, Number(match[1]));
+      const legacyMatch = legacyPattern.exec(row.code);
+      if (legacyMatch) {
+        maximum = Math.max(maximum, Number(legacyMatch[1]));
       }
     }
 
-    return `VTA-${String(maximum + 1).padStart(6, '0')}`;
+    return `VTA-${sellerTag}-${String(maximum + 1).padStart(6, '0')}`;
   }
 
-  private async findOrderOrThrow(id: string, transaction: Prisma.TransactionClient = this.prisma): Promise<SalesOrderWithRelations> {
+  private async findOrderOrThrow(
+    id: string,
+    transaction: Prisma.TransactionClient = this.prisma,
+  ): Promise<SalesOrderWithRelations> {
     const order = await transaction.salesOrder.findUnique({ where: { id }, include: salesOrderInclude });
     if (!order) throw new NotFoundError('SALES_ORDER_NOT_FOUND', 'La venta solicitada no existe.');
     return order;
@@ -677,7 +727,10 @@ export class SalesOrdersService {
     };
   }
 
-  async findAll(user: AuthenticatedUser, query: SalesOrderQueryDto): Promise<PaginatedResult<SalesOrderWithRelations>> {
+  private buildListWhere(
+    user: AuthenticatedUser,
+    query: SalesOrderQueryDto,
+  ): Prisma.SalesOrderWhereInput {
     const from = query.from ? new Date(query.from) : undefined;
     const to = query.to ? new Date(query.to) : undefined;
     if ((from && Number.isNaN(from.getTime())) || (to && Number.isNaN(to.getTime()))) {
@@ -687,19 +740,30 @@ export class SalesOrdersService {
       throw new BusinessRuleError('SALES_DATE_RANGE_INVALID', 'La fecha inicial no puede ser posterior a la fecha final.');
     }
 
-    const where: Prisma.SalesOrderWhereInput = {
+    return {
       ...(query.status ? { status: query.status } : {}),
       ...(query.customerId ? { customerId: query.customerId } : {}),
       ...(query.sellerId ? { sellerId: query.sellerId } : {}),
       ...(query.warehouseId ? { warehouseId: query.warehouseId } : {}),
-      ...(query.search ? { OR: [
-        { code: { contains: query.search, mode: 'insensitive' } },
-        { notes: { contains: query.search, mode: 'insensitive' } },
-        { customer: { is: { legalName: { contains: query.search, mode: 'insensitive' } } } },
-      ] } : {}),
+      ...(query.search
+        ? {
+            OR: [
+              { code: { contains: query.search, mode: 'insensitive' } },
+              { notes: { contains: query.search, mode: 'insensitive' } },
+              { customer: { is: { legalName: { contains: query.search, mode: 'insensitive' } } } },
+            ],
+          }
+        : {}),
       ...(from || to ? { orderDate: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
       ...(!this.canManageOtherSellers(user) ? { seller: { userId: user.id } } : {}),
     };
+  }
+
+  async findAll(
+    user: AuthenticatedUser,
+    query: SalesOrderQueryDto,
+  ): Promise<PaginatedResult<SalesOrderWithRelations>> {
+    const where = this.buildListWhere(user, query);
 
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.salesOrder.findMany({
@@ -712,6 +776,170 @@ export class SalesOrdersService {
       this.prisma.salesOrder.count({ where }),
     ]);
     return buildPaginatedResult(rows, total, query.page, query.pageSize);
+  }
+
+  async exportSalesOrders(
+    user: AuthenticatedUser,
+    query: SalesOrderQueryDto,
+  ): Promise<ExcelExportResult> {
+    const where = this.buildListWhere(user, query);
+    const rows = await this.prisma.salesOrder.findMany({
+      where,
+      include: salesOrderInclude,
+      orderBy: { orderDate: 'desc' },
+    });
+
+    const filters = [
+      query.search ? `Búsqueda: "${query.search}"` : '',
+      query.status ? `Estado: ${statusLabel(query.status)}` : '',
+      query.from ? `Desde: ${query.from}` : '',
+      query.to ? `Hasta: ${query.to}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    return createExcelExport('ventas', {
+      worksheetName: 'Ventas',
+      title: 'Reporte de ventas',
+      subtitle: exportSubtitle(filters || undefined),
+      totalLabel: `TOTAL (${rows.length} ventas)`,
+      columns: [
+        { header: 'Código', value: (row) => row.code, width: 16 },
+        {
+          header: 'Fecha',
+          value: (row) => new Date(row.orderDate),
+          format: 'datetime',
+          width: 20,
+        },
+        {
+          header: 'Confirmada',
+          value: (row) => (row.confirmedAt ? new Date(row.confirmedAt) : null),
+          format: 'datetime',
+          width: 20,
+        },
+        {
+          header: 'Estado',
+          value: (row) => statusLabel(row.status),
+          width: 14,
+        },
+        {
+          header: 'Estado pago',
+          value: (row) => statusLabel(row.paymentStatus),
+          width: 16,
+        },
+        {
+          header: 'Vendedor',
+          value: (row) =>
+            `${row.seller.code} - ${row.seller.user.firstName} ${row.seller.user.lastName}`.trim(),
+          width: 30,
+        },
+        {
+          header: 'Almacén',
+          value: (row) => `${row.warehouse.code} - ${row.warehouse.name}`,
+          width: 26,
+        },
+        {
+          header: 'Cliente',
+          value: (row) =>
+            row.customer
+              ? row.customer.tradeName || row.customer.legalName
+              : 'Sin cliente',
+          width: 30,
+        },
+        { header: 'NIT', value: (row) => row.customer?.taxId ?? '', width: 16 },
+        { header: 'Teléfono cliente', value: (row) => row.customer?.phone ?? '', width: 16 },
+        { header: 'Correo cliente', value: (row) => row.customer?.email ?? '', width: 26 },
+        {
+          header: 'Productos',
+          value: (row) =>
+            row.items
+              .map(
+                (item) =>
+                  `${item.variant.sku} ${item.variant.name} x ${Number(item.quantity)}`,
+              )
+              .join('; '),
+          width: 50,
+        },
+        {
+          header: 'Ítems',
+          value: (row) => row.items.length,
+          format: 'integer',
+          width: 10,
+        },
+        {
+          header: 'Subtotal',
+          value: (row) => Number(row.subtotal),
+          format: 'currency',
+          total: true,
+        },
+        {
+          header: 'Impuesto',
+          value: (row) => Number(row.tax),
+          format: 'currency',
+          total: true,
+        },
+        {
+          header: 'Descuento',
+          value: (row) =>
+            row.items.reduce((sum, item) => sum + Number(item.discountAmount), 0),
+          format: 'currency',
+          total: true,
+        },
+        {
+          header: 'Total',
+          value: (row) => Number(row.total),
+          format: 'currency',
+          total: true,
+        },
+        {
+          header: 'Pagado',
+          value: (row) => Number(row.paidAmount),
+          format: 'currency',
+          total: true,
+        },
+        {
+          header: 'Saldo (Debe)',
+          value: (row) => Number(row.balanceDue),
+          format: 'currency',
+          total: true,
+        },
+        {
+          header: 'Métodos de pago',
+          value: (row) =>
+            Array.from(new Set(row.payments.map((payment) => payment.paymentMethod))).join(', '),
+          width: 18,
+        },
+        {
+          header: 'Referencias de pago',
+          value: (row) =>
+            row.payments
+              .map((payment) => payment.reference)
+              .filter((reference): reference is string => Boolean(reference))
+              .join(', '),
+          width: 26,
+        },
+        {
+          header: 'Comisión vendedor',
+          value: (row) =>
+            row.sellerCommissionAmount !== null
+              ? Number(row.sellerCommissionAmount)
+              : null,
+          format: 'currency',
+        },
+        {
+          header: 'Estado comisión',
+          value: (row) => statusLabel(row.sellerCommissionStatus),
+          width: 14,
+        },
+        { header: 'Notas', value: (row) => row.notes ?? '', width: 34 },
+        {
+          header: 'Motivo cancelación',
+          value: (row) => row.cancellationReason ?? '',
+          width: 30,
+        },
+      ],
+      rows,
+    });
   }
 
   async findOne(user: AuthenticatedUser, id: string): Promise<SalesOrderWithRelations> {
@@ -733,7 +961,7 @@ export class SalesOrdersService {
     const { order: created, createdCustomer } = await this.prisma.$transaction(async (tx) => {
       const { customerId, createdCustomer: newCustomerRecord } =
         await this.resolveCustomerForOrder(dto, tx);
-      const code = await this.generateSalesOrderCode(tx);
+      const code = await this.generateSalesOrderCode(tx, seller.id);
       const order = await tx.salesOrder.create({
         data: {
           code,
@@ -831,21 +1059,25 @@ export class SalesOrdersService {
           ...(dto.customerId !== undefined ? { customerId: dto.customerId } : {}),
           ...(dto.warehouseId ? { warehouseId: dto.warehouseId } : {}),
           ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
-          ...(totals ? {
-            subtotal: totals.subtotal,
-            tax: totals.tax,
-            total: totals.total,
-            paidAmount: new Prisma.Decimal(0),
-            balanceDue: totals.total,
-            items: { create: totals.items.map((item) => ({
-              variantId: item.variantId,
-              quantity: item.quantity,
-              unitPrice: item.unitPrice,
-              discountPct: item.discountPct,
-              discountAmount: item.discountAmount,
-              total: item.total,
-            })) },
-          } : {}),
+          ...(totals
+            ? {
+                subtotal: totals.subtotal,
+                tax: totals.tax,
+                total: totals.total,
+                paidAmount: new Prisma.Decimal(0),
+                balanceDue: totals.total,
+                items: {
+                  create: totals.items.map((item) => ({
+                    variantId: item.variantId,
+                    quantity: item.quantity,
+                    unitPrice: item.unitPrice,
+                    discountPct: item.discountPct,
+                    discountAmount: item.discountAmount,
+                    total: item.total,
+                  })),
+                },
+              }
+            : {}),
         },
         include: salesOrderInclude,
       });
@@ -1209,13 +1441,23 @@ export class SalesOrdersService {
     const where: Prisma.SalesOrderWhereInput = {
       sellerId: seller.id,
       ...(query.status ? { status: query.status } : {}),
-      ...(query.search ? { OR: [
-        { code: { contains: query.search, mode: 'insensitive' } },
-        { notes: { contains: query.search, mode: 'insensitive' } },
-      ] } : {}),
+      ...(query.search
+        ? {
+            OR: [
+              { code: { contains: query.search, mode: 'insensitive' } },
+              { notes: { contains: query.search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
     };
     const [rows, total] = await this.prisma.$transaction([
-      this.prisma.salesOrder.findMany({ where, include: salesOrderInclude, orderBy: { orderDate: 'desc' }, skip: (page - 1) * pageSize, take: pageSize }),
+      this.prisma.salesOrder.findMany({
+        where,
+        include: salesOrderInclude,
+        orderBy: { orderDate: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
       this.prisma.salesOrder.count({ where }),
     ]);
     return buildPaginatedResult(rows, total, page, pageSize);

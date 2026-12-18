@@ -150,6 +150,7 @@ enum OrderStatus {
 enum PaymentMethod {
   CASH
   QR
+  TRANSFER
 }
 
 enum PaymentStatus {
@@ -162,6 +163,7 @@ enum PayoutPeriodType {
   DAY
   WEEK
   MONTH
+  CUSTOM
 }
 
 enum SellerCommissionStatus {
@@ -209,7 +211,7 @@ model User {
   createdCustomers             Customer[]
   updatedSettings              SystemSetting[]
 
-  // Relaciones de catálogo e inventario
+  // Relaciones de catálogo, inventario, ventas y socios
   createdProducts            Product[]                @relation("ProductCreatedBy")
   createdInventoryMovements  InventoryMovement[]      @relation("InventoryMovementCreatedBy")
   approvedInventoryMovements InventoryMovement[]      @relation("InventoryMovementApprovedBy")
@@ -221,6 +223,8 @@ model User {
   salesOrderPayments         SalesOrderPayment[]      @relation("SalesOrderPaymentReceivedBy")
   createdSellerPayouts       SellerPayout[]           @relation("SellerPayoutCreatedBy")
   createdPartnerPurchases    PartnerProductPurchase[] @relation("PartnerProductPurchaseCreatedBy")
+  createdPartnerWithdrawals  PartnerWithdrawal[]      @relation("PartnerWithdrawalCreatedBy")
+  createdPartnerSettlements  PartnerSettlement[]      @relation("PartnerSettlementCreatedBy")
 
   @@index([status])
   @@index([deletedAt])
@@ -303,6 +307,7 @@ model Branch {
   warehouses     Warehouse[]
   employees      Employee[]
   sellerBranches SellerBranch[]
+  products       Product[]
 
   @@index([isActive])
   @@map("branches")
@@ -333,14 +338,16 @@ model Session {
   status              SessionStatus @default(ACTIVE)
   ipAddress           String?       @map("ip_address") @db.VarChar(64)
   userAgent           String?       @map("user_agent") @db.VarChar(512)
-  replacedBySessionId String?       @map("replaced_by_session_id") @db.Uuid
+  replacedBySessionId String?       @unique @map("replaced_by_session_id") @db.Uuid
   createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
   lastUsedAt          DateTime?     @map("last_used_at") @db.Timestamptz(6)
   expiresAt           DateTime      @map("expires_at") @db.Timestamptz(6)
   revokedAt           DateTime?     @map("revoked_at") @db.Timestamptz(6)
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  replacedBySession Session? @relation("SessionReplacement", fields: [replacedBySessionId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  replacesSession   Session? @relation("SessionReplacement")
 
   @@index([userId, status])
   @@index([familyId])
@@ -436,13 +443,14 @@ model Warehouse {
   branch      Branch? @relation(fields: [branchId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   responsible User?   @relation(fields: [responsibleId], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
-  // Relaciones de inventario
+  // Relaciones de inventario y catálogo
   stocks             WarehouseStock[]
   inventoryMovements InventoryMovement[]
   outgoingTransfers  InventoryTransfer[] @relation("TransferSourceWarehouse")
   incomingTransfers  InventoryTransfer[] @relation("TransferDestinationWarehouse")
   inventoryCounts    InventoryCount[]
   salesOrders        SalesOrder[]
+  products           Product[]
 
   @@index([branchId, isActive])
   @@index([responsibleId])
@@ -451,7 +459,7 @@ model Warehouse {
 }
 
 // ============================================================================
-// FASE 2 - SOCIOS Y PARTICIPACIÓN
+// FASE 2 - SOCIOS, PARTICIPACIÓN, RETIROS Y LIQUIDACIONES
 // ============================================================================
 
 model Partner {
@@ -472,6 +480,9 @@ model Partner {
   participationHistory PartnerParticipationHistory[]
   capitalMovements     CapitalMovement[]
   productPurchases     PartnerProductPurchase[]
+  products             Product[]
+  withdrawals          PartnerWithdrawal[]
+  settlements          PartnerSettlement[]
 
   @@index([status])
   @@index([deletedAt])
@@ -495,6 +506,52 @@ model PartnerParticipationHistory {
   @@index([partnerId, validFrom])
   @@index([validTo])
   @@map("partner_participation_history")
+}
+
+model PartnerWithdrawal {
+  id              String        @id @default(uuid(7)) @db.Uuid
+  partnerId       String        @map("partner_id") @db.Uuid
+  amount          Decimal       @db.Decimal(18, 2)
+  withdrawalDate  DateTime      @map("withdrawal_date") @db.Date
+  reason          String        @db.VarChar(500)
+  paymentMethod   PaymentMethod @default(CASH) @map("payment_method")
+  reference       String?       @db.VarChar(120)
+  notes           String?       @db.Text
+  createdByUserId String?       @map("created_by_user_id") @db.Uuid
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  partner   Partner @relation(fields: [partnerId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  createdBy User?   @relation("PartnerWithdrawalCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([partnerId, withdrawalDate])
+  @@index([createdByUserId])
+  @@map("partner_withdrawals")
+}
+
+model PartnerSettlement {
+  id                  String           @id @default(uuid(7)) @db.Uuid
+  code                String           @unique @db.VarChar(40)
+  partnerId           String           @map("partner_id") @db.Uuid
+  periodType          PayoutPeriodType @map("period_type")
+  periodStart         DateTime         @map("period_start") @db.Timestamptz(6)
+  periodEnd           DateTime         @map("period_end") @db.Timestamptz(6)
+  grossSalesTotal     Decimal          @map("gross_sales_total") @db.Decimal(18, 2)
+  payoutAmount        Decimal          @map("payout_amount") @db.Decimal(18, 2)
+  withdrawalsInPeriod Decimal          @default(0) @map("withdrawals_in_period") @db.Decimal(18, 2)
+  paymentMethod       PaymentMethod    @default(CASH) @map("payment_method")
+  reference           String?          @db.VarChar(120)
+  notes               String?          @db.Text
+  createdByUserId     String?          @map("created_by_user_id") @db.Uuid
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  partner   Partner @relation(fields: [partnerId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  createdBy User?   @relation("PartnerSettlementCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([partnerId, createdAt])
+  @@index([partnerId, periodStart, periodEnd])
+  @@index([createdByUserId])
+  @@map("partner_settlements")
 }
 
 // ============================================================================
@@ -853,6 +910,7 @@ model Product {
   categoryId      String        @map("category_id") @db.Uuid
   brandId         String?       @map("brand_id") @db.Uuid
   supplierId      String?       @map("supplier_id") @db.Uuid
+  partnerId       String?       @map("partner_id") @db.Uuid
   unitOfMeasureId String        @map("unit_of_measure_id") @db.Uuid
   imageUrl        String?       @map("image_url") @db.Text
   purchasePrice   Decimal?      @map("purchase_price") @db.Decimal(18, 2)
@@ -872,7 +930,10 @@ model Product {
   category      Category      @relation(fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   brand         Brand?        @relation(fields: [brandId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   supplier      Supplier?     @relation(fields: [supplierId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  partner       Partner?      @relation(fields: [partnerId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   unitOfMeasure UnitOfMeasure @relation(fields: [unitOfMeasureId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  branch        Branch?       @relation(fields: [branchId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  warehouse     Warehouse?    @relation(fields: [warehouseId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   createdBy     User?         @relation("ProductCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
   variants         ProductVariant[]
@@ -881,7 +942,10 @@ model Product {
   @@index([categoryId])
   @@index([brandId])
   @@index([supplierId])
+  @@index([partnerId])
   @@index([unitOfMeasureId])
+  @@index([branchId])
+  @@index([warehouseId])
   @@index([name])
   @@index([status, isActive])
   @@index([deletedAt])

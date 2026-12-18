@@ -1,10 +1,24 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Put,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
+import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { requestMeta } from '../../common/utils/request-meta.util';
+import { sendExcelResponse } from '../../common/excel/excel-export.util';
 import { PartnersService } from './partners.service';
 import { PartnerQueryDto } from './dto/partner-query.dto';
 import {
@@ -18,6 +32,12 @@ import {
   PartnerProductPurchaseQueryDto,
   UpdatePartnerProductPurchaseDto,
 } from './dto/partner-product-purchase.dto';
+import {
+  CreatePartnerSettlementDto,
+  CreatePartnerWithdrawalDto,
+  PartnerPeriodQueryDto,
+  PartnerWithdrawalQueryDto,
+} from './dto/partner-operations.dto';
 
 @ApiTags('socios')
 @ApiBearerAuth()
@@ -37,6 +57,23 @@ export class PartnersController {
         status: query.status,
       },
       { redactFinancial: !user.hasFinancialAccess },
+    );
+  }
+
+  @Get('export')
+  @RequirePermissions('partners.partner.read')
+  @ApiOperation({ summary: 'Exporta el listado de socios a Excel' })
+  async exportPartners(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: PartnerQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.partnersService.exportPartners(
+        { search: query.search, status: query.status },
+        { redactFinancial: !user.hasFinancialAccess },
+      ),
     );
   }
 
@@ -83,6 +120,75 @@ export class PartnersController {
   @ApiOperation({ summary: 'Historial de participaciones con vigencia' })
   async listParticipations(@Param('id') id: string) {
     return { data: await this.partnersService.listParticipations(id) };
+  }
+
+  @Get(':id/product-sales')
+  @RequirePermissions('partners.partner.read')
+  @ApiOperation({
+    summary:
+      'Consulta ventas de productos asignados al socio y cálculo de pago por período',
+  })
+  getPeriodProductSales(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Query() query: PartnerPeriodQueryDto,
+  ) {
+    return this.partnersService.getPeriodProductSales(id, query, {
+      redactFinancial: !user.hasFinancialAccess,
+    });
+  }
+
+  @Get(':id/withdrawals')
+  @RequirePermissions('partners.partner.read')
+  @ApiOperation({ summary: 'Lista retiros o solicitudes de dinero del socio' })
+  listWithdrawals(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Query() query: PartnerWithdrawalQueryDto,
+  ) {
+    return this.partnersService.listWithdrawals(id, query, {
+      redactFinancial: !user.hasFinancialAccess,
+    });
+  }
+
+  @Post(':id/withdrawals')
+  @RequirePermissions('partners.partner.update')
+  @ApiOperation({ summary: 'Registra un retiro o solicitud de dinero del socio' })
+  createWithdrawal(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: CreatePartnerWithdrawalDto,
+    @Req() request: Request,
+  ) {
+    return this.partnersService.createWithdrawal(user, id, dto, requestMeta(request));
+  }
+
+  @Get(':id/settlements')
+  @RequirePermissions('partners.partner.read')
+  @ApiOperation({ summary: 'Lista liquidaciones o pagos periódicos del socio' })
+  listSettlements(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Query() query: PaginationQueryDto,
+  ) {
+    return this.partnersService.listSettlements(id, query, {
+      redactFinancial: !user.hasFinancialAccess,
+    });
+  }
+
+  @Post(':id/settlements')
+  @RequirePermissions('partners.partner.authorize')
+  @ApiOperation({
+    summary:
+      'Registra un pago o liquidación periódica sobre ventas de productos del socio',
+  })
+  createSettlement(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() dto: CreatePartnerSettlementDto,
+    @Req() request: Request,
+  ) {
+    return this.partnersService.createSettlement(user, id, dto, requestMeta(request));
   }
 
   @Get(':id/product-purchases')

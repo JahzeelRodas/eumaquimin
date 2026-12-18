@@ -7,9 +7,11 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
+import { sendExcelResponse } from '../../common/excel/excel-export.util';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import {
   CreateSellerPayoutDto,
@@ -42,6 +44,17 @@ export class SellerPayoutsController {
   @Get()
   findAll(@Query() query: ListSellerPayoutsQueryDto) {
     return this.sellerPayoutsService.findAll(query);
+  }
+
+  @Get('export')
+  async exportSellerPayouts(
+    @Query() query: ListSellerPayoutsQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.sellerPayoutsService.exportSellerPayouts(query),
+    );
   }
 
   @Get(':id')

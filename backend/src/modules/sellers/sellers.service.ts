@@ -21,6 +21,12 @@ import {
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { allowedBranchIds } from '../../common/utils/branch-scope.util';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
+import {
+  createExcelExport,
+  exportSubtitle,
+  statusLabel,
+  type ExcelExportResult,
+} from '../../common/excel/excel-export.util';
 import type {
   CreateSellerDto,
   SellerQueryDto,
@@ -186,6 +192,121 @@ export class SellersService {
       query.page,
       query.pageSize,
     );
+  }
+
+  async exportSellers(
+    user: AuthenticatedUser,
+    query: { search?: string; branchId?: string; isActive?: boolean },
+  ): Promise<ExcelExportResult> {
+    const scope = allowedBranchIds(user);
+    const where: Prisma.SellerWhereInput = {
+      ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
+      ...(query.branchId
+        ? { branches: { some: { branchId: query.branchId } } }
+        : {}),
+      AND: [
+        ...(query.search
+          ? [
+              {
+                OR: [
+                  { code: { contains: query.search, mode: 'insensitive' as const } },
+                  {
+                    user: {
+                      firstName: { contains: query.search, mode: 'insensitive' as const },
+                    },
+                  },
+                  {
+                    user: {
+                      lastName: { contains: query.search, mode: 'insensitive' as const },
+                    },
+                  },
+                  {
+                    user: {
+                      email: { contains: query.search, mode: 'insensitive' as const },
+                    },
+                  },
+                ],
+              },
+            ]
+          : []),
+        ...(scope
+          ? [
+              {
+                OR: [
+                  { branches: { some: { branchId: { in: scope } } } },
+                  { userId: user.id },
+                ],
+              },
+            ]
+          : []),
+      ],
+    };
+
+    const rows = await this.prisma.seller.findMany({
+      where,
+      include: sellerInclude,
+      orderBy: { code: 'asc' },
+    });
+    const items = rows.map((row) => this.toView(row));
+    const filters = [
+      query.search ? `Búsqueda: "${query.search}"` : '',
+      query.isActive === undefined ? '' : `Estado: ${statusLabel(query.isActive)}`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    return createExcelExport('vendedores', {
+      worksheetName: 'Vendedores',
+      title: 'Reporte de vendedores',
+      subtitle: exportSubtitle(filters || undefined),
+      totalLabel: `TOTAL (${items.length} vendedores)`,
+      columns: [
+        { header: 'Código', value: (row) => row.code, width: 14 },
+        {
+          header: 'Usuario',
+          value: (row) =>
+            `${row.user.firstName ?? ''} ${row.user.lastName ?? ''}`.trim(),
+          width: 28,
+        },
+        { header: 'Correo', value: (row) => row.user.email ?? '', width: 30 },
+        {
+          header: 'Estado usuario',
+          value: (row) => statusLabel(row.user.status),
+          width: 14,
+        },
+        {
+          header: 'Código empleado',
+          value: (row) => row.employee?.code ?? '',
+          width: 16,
+        },
+        {
+          header: 'Empleado',
+          value: (row) =>
+            row.employee
+              ? `${row.employee.firstName} ${row.employee.lastName}`.trim()
+              : '',
+          width: 28,
+        },
+        {
+          header: 'Sucursales',
+          value: (row) =>
+            row.branches.map((item) => `${item.code} - ${item.name}`).join(', '),
+          width: 40,
+        },
+        {
+          header: 'Estado vendedor',
+          value: (row) => statusLabel(row.isActive),
+          width: 14,
+        },
+        {
+          header: 'Registrado',
+          value: (row) => new Date(row.createdAt),
+          format: 'datetime',
+          width: 20,
+        },
+      ],
+      rows: items,
+    });
   }
 
   async findById(user: AuthenticatedUser, id: string) {

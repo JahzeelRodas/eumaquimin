@@ -21,6 +21,12 @@ import {
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { allowedBranchIds } from '../../common/utils/branch-scope.util';
 import type { RequestMeta } from '../../common/utils/request-meta.util';
+import {
+  createExcelExport,
+  exportSubtitle,
+  statusLabel,
+  type ExcelExportResult,
+} from '../../common/excel/excel-export.util';
 import type {
   CreateEmployeeDto,
   EmployeeQueryDto,
@@ -46,13 +52,13 @@ export class EmployeesService {
     private readonly sellersService: SellersService,
   ) {}
 
-  async findAll(
+  private buildListWhere(
     user: AuthenticatedUser,
     query: EmployeeQueryDto,
-  ): Promise<PaginatedResult<unknown>> {
+  ): Prisma.EmployeeWhereInput {
     const scope = allowedBranchIds(user);
 
-    const where: Prisma.EmployeeWhereInput = {
+    return {
       deletedAt: null,
       ...(scope ? { branchId: { in: scope } } : {}),
       ...(query.status ? { status: query.status } : {}),
@@ -75,6 +81,13 @@ export class EmployeesService {
           }
         : {}),
     };
+  }
+
+  async findAll(
+    user: AuthenticatedUser,
+    query: EmployeeQueryDto,
+  ): Promise<PaginatedResult<unknown>> {
+    const where = this.buildListWhere(user, query);
 
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.employee.findMany({
@@ -93,6 +106,89 @@ export class EmployeesService {
       query.page,
       query.pageSize,
     );
+  }
+
+  async exportEmployees(
+    user: AuthenticatedUser,
+    query: EmployeeQueryDto,
+  ): Promise<ExcelExportResult> {
+    const where = this.buildListWhere(user, query);
+    const rows = await this.prisma.employee.findMany({
+      where,
+      include: employeeInclude,
+      orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
+    });
+    const items = rows.map((row) => this.toView(row));
+
+    const filters = [
+      query.search ? `Búsqueda: "${query.search}"` : '',
+      query.status ? `Estado: ${statusLabel(query.status)}` : '',
+      query.branchId ? 'Filtrado por sucursal' : '',
+      query.availableForSeller ? 'Disponibles para vendedor' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    return createExcelExport('empleados', {
+      worksheetName: 'Empleados',
+      title: 'Reporte de empleados',
+      subtitle: exportSubtitle(filters || undefined),
+      totalLabel: `TOTAL (${items.length} empleados)`,
+      columns: [
+        { header: 'Código', value: (row) => row.code, width: 14 },
+        { header: 'Nombres', value: (row) => row.firstName, width: 22 },
+        { header: 'Apellidos', value: (row) => row.lastName, width: 22 },
+        {
+          header: 'Documento',
+          value: (row) =>
+            [row.documentType, row.documentNumber].filter(Boolean).join(' '),
+          width: 20,
+        },
+        { header: 'Cargo', value: (row) => row.position, width: 24 },
+        { header: 'Departamento', value: (row) => row.department ?? '', width: 22 },
+        { header: 'Teléfono', value: (row) => row.phone ?? '', width: 16 },
+        { header: 'Correo', value: (row) => row.email ?? '', width: 30 },
+        {
+          header: 'Sucursal',
+          value: (row) =>
+            row.branch ? `${row.branch.code} - ${row.branch.name}` : '',
+          width: 26,
+        },
+        {
+          header: 'Usuario',
+          value: (row) =>
+            row.user
+              ? `${row.user.firstName ?? ''} ${row.user.lastName ?? ''}`.trim() ||
+                row.user.email
+              : '',
+          width: 26,
+        },
+        {
+          header: 'Vendedor',
+          value: (row) => (row.seller ? row.seller.code : 'No'),
+          width: 14,
+        },
+        {
+          header: 'Fecha ingreso',
+          value: (row) => (row.hireDate ? new Date(row.hireDate) : null),
+          format: 'date',
+          width: 14,
+        },
+        {
+          header: 'Estado',
+          value: (row) => statusLabel(row.status),
+          width: 12,
+        },
+        { header: 'Notas', value: (row) => row.notes ?? '', width: 36 },
+        {
+          header: 'Registrado',
+          value: (row) => new Date(row.createdAt),
+          format: 'datetime',
+          width: 20,
+        },
+      ],
+      rows: items,
+    });
   }
 
   async findById(user: AuthenticatedUser, id: string) {

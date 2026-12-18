@@ -8,13 +8,15 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { requestMeta } from '../../common/utils/request-meta.util';
+import { sendExcelResponse } from '../../common/excel/excel-export.util';
 import { CustomersService } from './customers.service';
 import {
   CreateCustomerDto,
@@ -36,6 +38,19 @@ export class CustomersController {
   @ApiOperation({ summary: 'Lista clientes con contactos' })
   findAll(@Query() query: CustomerQueryDto) {
     return this.customersService.findAll(query);
+  }
+
+  @Get('export')
+  @RequirePermissions('customers.customer.read')
+  @ApiOperation({ summary: 'Exporta el listado de clientes a Excel' })
+  async exportCustomers(
+    @Query() query: CustomerQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.customersService.exportCustomers(query),
+    );
   }
 
   @Get(':id')

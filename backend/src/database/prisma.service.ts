@@ -3,6 +3,12 @@ import { PrismaClient } from '@prisma/client';
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
+  /*constructor() {
+    super({
+      log: ['query'],
+    });
+  }*/
+
   async onModuleInit(): Promise<void> {
     await this.$connect();
   }

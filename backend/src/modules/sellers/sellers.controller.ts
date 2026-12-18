@@ -1,10 +1,11 @@
-import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../common/decorators/require-permissions.decorator';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
 import { requestMeta } from '../../common/utils/request-meta.util';
+import { sendExcelResponse } from '../../common/excel/excel-export.util';
 import { SellersService } from './sellers.service';
 import {
   CreateSellerDto,
@@ -24,6 +25,24 @@ export class SellersController {
   @ApiOperation({ summary: 'Lista vendedores y sus sucursales' })
   findAll(@CurrentUser() user: AuthenticatedUser, @Query() query: SellerQueryDto) {
     return this.sellersService.findAll(user, query);
+  }
+
+  @Get('export')
+  @RequirePermissions('sellers.seller.read')
+  @ApiOperation({ summary: 'Exporta el listado de vendedores a Excel' })
+  async exportSellers(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: SellerQueryDto,
+    @Res() response: Response,
+  ) {
+    sendExcelResponse(
+      response,
+      await this.sellersService.exportSellers(user, {
+        search: query.search,
+        branchId: query.branchId,
+        isActive: query.isActive,
+      }),
+    );
   }
 
   @Get(':id')
