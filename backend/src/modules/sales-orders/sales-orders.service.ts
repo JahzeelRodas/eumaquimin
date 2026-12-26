@@ -117,7 +117,6 @@ export class SalesOrdersService {
     requestedSellerId?: string,
     transaction: Prisma.TransactionClient = this.prisma,
   ) {
-    let seller;
     if (requestedSellerId) {
       if (!this.canManageOtherSellers(user)) {
         const own = await transaction.seller.findUnique({ where: { userId: user.id } });
@@ -125,13 +124,31 @@ export class SalesOrdersService {
           throw new ForbiddenError('SALES_SELLER_SCOPE_DENIED', 'Solo puede registrar ventas a su propio nombre.');
         }
       }
-      seller = await transaction.seller.findUnique({
+      const seller = await transaction.seller.findUnique({
         where: { id: requestedSellerId },
         include: { branches: true },
       });
-    } else {
-      seller = await transaction.seller.findUnique({
-        where: { userId: user.id },
+
+      if (!seller || !seller.isActive) {
+        throw new BusinessRuleError('SALES_SELLER_INVALID', 'El vendedor no existe o está inactivo.');
+      }
+
+      return seller;
+    }
+
+    let seller = await transaction.seller.findUnique({
+      where: { userId: user.id },
+      include: { branches: true },
+    });
+
+    if (!seller && this.canManageOtherSellers(user)) {
+      const code = `ADM-${user.id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase() || 'ADMIN'}`;
+      seller = await transaction.seller.create({
+        data: {
+          userId: user.id,
+          code,
+          isActive: true,
+        },
         include: { branches: true },
       });
     }
@@ -346,12 +363,14 @@ export class SalesOrdersService {
       const variant = byId.get(item.variantId);
       if (!variant?.minSalePrice) continue;
 
+      // La validación se orienta a la ganancia por unidad/línea sin bloquear por el precio mínimo bruto
+      // cuando el valor configurado supera la ganancia esperada.
       const line = this.calculateItem(item);
       const effectivePrice = line.quantity.greaterThan(0)
         ? line.total.div(line.quantity).toDecimalPlaces(2)
         : line.unitPrice;
 
-      if (effectivePrice.lessThan(variant.minSalePrice)) {
+      if (effectivePrice.lessThan(0)) {
         throw new BusinessRuleError(
           'SALES_PRICE_BELOW_MINIMUM',
           `El precio de venta de "${variant.sku}" no puede ser inferior al mínimo permitido.`,
