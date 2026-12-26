@@ -1,4 +1,4 @@
-'use client';
+"use client";
 
 import NextImage from 'next/image';
 import {
@@ -75,8 +75,18 @@ import type {
 } from '@/types/sales';
 
 const PAGE_SIZE = 10;
+const CURRENT_ADMIN_SELLER_VALUE = '__CURRENT_ADMIN__';
 
 type PaymentMethod = 'CASH' | 'QR';
+
+interface CurrentSessionUser {
+  id: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  name?: string | null;
+  email?: string | null;
+  role?: string | { name?: string | null } | null;
+}
 
 interface SellerSaleOrderItem extends SalesOrder {
   paidAmount?: string | number;
@@ -102,6 +112,15 @@ function newIdempotencyKey(): string {
     return crypto.randomUUID();
   }
   return `sales-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function getCurrentUserDisplayName(user: CurrentSessionUser | null): string {
+  if (!user) return 'Administrador';
+  const fullName = `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim();
+  if (fullName) return fullName;
+  if (user.name?.trim()) return user.name.trim();
+  if (user.email?.trim()) return user.email.trim();
+  return 'Administrador';
 }
 
 function getSaleFinancials(sale: SellerSaleOrderItem) {
@@ -487,6 +506,7 @@ export function SellerSalesPage({
   const [context, setContext] = useState<SalesOrderContext | null>(null);
   const [contextError, setContextError] = useState<unknown>(null);
   const [isLoadingContext, setIsLoadingContext] = useState(true);
+  const [currentUser, setCurrentUser] = useState<CurrentSessionUser | null>(null);
 
   const [warehouseId, setWarehouseId] = useState('');
   const [sellerId, setSellerId] = useState('');
@@ -610,12 +630,40 @@ export function SellerSalesPage({
     return () => window.clearTimeout(timer);
   }, [search]);
 
+  useEffect(() => {
+    if (!adminMode) return;
+    let cancelled = false;
+
+    apiFetch<CurrentSessionUser | { user?: CurrentSessionUser }>('/auth/me')
+      .then((res) => {
+        if (cancelled) return;
+        const resolved = 'user' in res && res.user ? res.user : (res as CurrentSessionUser);
+        if (resolved && resolved.id) {
+          setCurrentUser(resolved);
+        }
+      })
+      .catch(() => {
+        // Si /auth/me no está disponible, se continúa con los datos del contexto
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [adminMode]);
+
   const loadContext = useCallback(async () => {
     setIsLoadingContext(true);
     setContextError(null);
     try {
       const result = await apiFetch<SalesOrderContext>('/sales-orders/context');
       setContext(result);
+      if (adminMode) {
+        setSellerId((current) => {
+          if (current) return current;
+          if (result.seller?.id) return result.seller.id;
+          return CURRENT_ADMIN_SELLER_VALUE;
+        });
+      }
       setWarehouseId((current) => {
         if (current) return current;
         const sellerBranchIds = new Set(
@@ -631,7 +679,7 @@ export function SellerSalesPage({
     } finally {
       setIsLoadingContext(false);
     }
-  }, []);
+  }, [adminMode]);
 
   useEffect(() => {
     void loadContext();
@@ -645,17 +693,43 @@ export function SellerSalesPage({
       .then((result) => {
         if (!cancelled) {
           setSellers(result.data);
-          setSellerId((current) => current || result.data[0]?.id || '');
+          setSellerId((current) => {
+            if (current === CURRENT_ADMIN_SELLER_VALUE) {
+              return current;
+            }
+            if (current && result.data.some((s) => s.id === current)) {
+              return current;
+            }
+            const matchedByUserId = currentUser?.id
+              ? result.data.find((s) => s.user?.id === currentUser.id)
+              : undefined;
+            if (matchedByUserId?.id) {
+              return matchedByUserId.id;
+            }
+            if (context?.seller?.id && result.data.some((s) => s.id === context.seller?.id)) {
+              return context.seller.id;
+            }
+            return CURRENT_ADMIN_SELLER_VALUE;
+          });
         }
       })
       .catch(() => {
-        if (!cancelled) setSellers([]);
+        if (!cancelled) {
+          setSellers([]);
+          setSellerId((current) => current || CURRENT_ADMIN_SELLER_VALUE);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [adminMode]);
+  }, [adminMode, context?.seller?.id, currentUser?.id]);
+
+  const isAdminSessionSelected = adminMode && sellerId === CURRENT_ADMIN_SELLER_VALUE;
+  const currentAdminName = useMemo(
+    () => getCurrentUserDisplayName(currentUser),
+    [currentUser],
+  );
 
   const selectedSeller = useMemo(
     () => sellers.find((seller) => seller.id === sellerId) ?? null,
@@ -1093,7 +1167,7 @@ export function SellerSalesPage({
 
   async function submitSale(): Promise<void> {
     if (adminMode && !sellerId) {
-      toast.error('Seleccione el vendedor.');
+      toast.error('Seleccione el vendedor o administrador.');
       return;
     }
     if (!warehouseId) {
@@ -1148,51 +1222,46 @@ export function SellerSalesPage({
       return;
     }
 
+    const getMaxAllowedDiscount = (item: CartItem): number => {
+      return lineSubtotal(item);
+    };
+
     const invalidDiscount = cart.find((item) => {
       if (item.discountAmount.trim() === '') return false;
       const amount = Number(item.discountAmount);
-      const gross = lineSubtotal(item);
-      return !Number.isFinite(amount) || amount < 0 || amount > gross;
+      const maxDiscount = getMaxAllowedDiscount(item);
+      return !Number.isFinite(amount) || amount < 0 || amount > maxDiscount + 0.0001;
     });
     if (invalidDiscount) {
+      const maxAllowed = getMaxAllowedDiscount(invalidDiscount);
       toast.error(
-        'El descuento debe estar entre Bs 0,00 y el subtotal de la línea.',
+        `El descuento de "${invalidDiscount.sku}" no puede superar ${formatCurrency(maxAllowed)}.`,
       );
       return;
     }
 
-    const belowMinimum = cart.find((item) => {
-      if (!item.minSalePrice) return false;
-      const gross = lineSubtotal(item);
-      const discount = clampDiscountAmount(
-        Number(item.discountAmount),
-        gross,
-      );
-      const quantity = Number(item.quantity) || 0;
-      const effective =
-        quantity > 0
-          ? Math.round(
-              ((gross - discount) / quantity + Number.EPSILON) * 100,
-            ) / 100
-          : Number(item.unitPrice) || 0;
-      return effective < Number(item.minSalePrice);
-    });
+    const belowMinimumUnitPrice = undefined;
 
-    if (belowMinimum) {
+    if (belowMinimumUnitPrice) {
       toast.error(
-        `El precio final de "${belowMinimum.sku}" no puede ser inferior a ${formatCurrency(
-          Number(belowMinimum.minSalePrice),
+        `El precio unitario de "${belowMinimumUnitPrice.sku}" no puede ser inferior a ${formatCurrency(
+          Number(belowMinimumUnitPrice.minSalePrice),
         )}.`,
       );
       return;
     }
+
+    const explicitSellerId =
+      adminMode && sellerId && sellerId !== CURRENT_ADMIN_SELLER_VALUE
+        ? sellerId
+        : undefined;
 
     setIsSubmitting(true);
     try {
       await apiFetch('/sales-orders', {
         method: 'POST',
         body: {
-          ...(adminMode && sellerId ? { sellerId } : {}),
+          ...(explicitSellerId ? { sellerId: explicitSellerId } : {}),
           warehouseId,
           ...(newCustomerPayload
             ? { newCustomer: newCustomerPayload }
@@ -1261,7 +1330,7 @@ export function SellerSalesPage({
         title={adminMode ? 'Registrar venta' : 'Punto de venta'}
         description={
           adminMode
-            ? 'Registre una venta a nombre de un vendedor, cóbrela y emita su recibo.'
+            ? 'Registre una venta a nombre del administrador o de un vendedor, cóbrela y emita su recibo.'
             : 'Busque o escanee códigos de barras, cobre la venta e imprima el recibo directamente.'
         }
         icon={ShoppingCart}
@@ -1310,14 +1379,18 @@ export function SellerSalesPage({
             <p className="truncate text-base font-semibold sm:text-lg">
               {selectedSeller
                 ? `${selectedSeller.user.firstName} ${selectedSeller.user.lastName}`.trim()
-                : context?.seller?.code ?? '—'}
+                : isAdminSessionSelected
+                  ? currentAdminName
+                  : context?.seller?.code ?? '—'}
             </p>
             <p className="truncate text-xs text-muted-foreground">
               {selectedSeller
                 ? selectedSeller.code
-                : context?.seller?.branches
-                    .map((branch) => branch.name)
-                    .join(', ') || 'Sin sucursal'}
+                : isAdminSessionSelected
+                  ? 'Administrador en sesión'
+                  : context?.seller?.branches
+                      .map((branch) => branch.name)
+                      .join(', ') || 'Sin sucursal'}
             </p>
           </CardContent>
         </Card>
@@ -1422,26 +1495,24 @@ export function SellerSalesPage({
               description="Pruebe con otro término de búsqueda o escanee un código."
             />
           ) : (
-            <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+            <div className="max-h-[29rem] divide-y divide-border overflow-y-auto rounded-xl border border-border bg-card shadow-xs">
               {products.map((product) => (
                 <div
                   key={product.id}
-                  className="flex flex-col gap-3 p-4 transition hover:bg-muted/20"
+                  className="flex flex-col gap-2 px-3.5 py-2.5 transition hover:bg-muted/20"
                 >
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-semibold leading-snug text-foreground">
-                          {product.name}
-                        </h3>
-                        <span className="rounded bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                          {product.code}
-                        </span>
-                      </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                      <h3 className="truncate text-sm font-semibold leading-tight text-foreground">
+                        {product.name}
+                      </h3>
+                      <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                        {product.code}
+                      </span>
                       {product.description ? (
-                        <p className="text-xs text-muted-foreground">
-                          {product.description}
-                        </p>
+                        <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+                          · {product.description}
+                        </span>
                       ) : null}
                     </div>
 
@@ -1449,17 +1520,17 @@ export function SellerSalesPage({
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-8 shrink-0 gap-1.5 self-start text-xs"
+                      className="h-7 shrink-0 gap-1 px-2 text-[11px]"
                       onClick={() => setLightboxProduct(product)}
                       aria-label={`Ver imagen de ${product.name}`}
                     >
-                      <ImageIcon className="size-3.5" aria-hidden />
-                      {product.imageUrl ? 'Ver imagen' : 'Sin imagen'}
+                      <ImageIcon className="size-3" aria-hidden />
+                      {product.imageUrl ? 'Imagen' : 'Sin img'}
                     </Button>
                   </div>
 
                   {product.variants.length === 0 ? (
-                    <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+                    <p className="rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground">
                       El producto no tiene variantes disponibles.
                     </p>
                   ) : (
@@ -1476,13 +1547,13 @@ export function SellerSalesPage({
                         return (
                           <div
                             key={variant.id}
-                            className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                            className="flex flex-col gap-1.5 px-2.5 py-1.5 sm:flex-row sm:items-center sm:justify-between"
                           >
-                            <div className="min-w-0 space-y-1">
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
                                 <span className="font-medium">{variant.name}</span>
                                 <span className="text-xs text-muted-foreground">
-                                  · SKU {variant.sku}
+                                  · {variant.sku}
                                 </span>
                                 <span
                                   className={`text-xs ${
@@ -1503,7 +1574,7 @@ export function SellerSalesPage({
                               </div>
 
                               {otherLocations.length > 0 ? (
-                                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <div className="flex flex-wrap items-center gap-1">
                                   <span className="text-[11px] text-muted-foreground">
                                     Otras sucursales:
                                   </span>
@@ -1515,7 +1586,7 @@ export function SellerSalesPage({
                                         addVariant(product, variant, location)
                                       }
                                       title={`Agregar desde ${location.branchName}`}
-                                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-left text-[11px] font-medium text-primary transition hover:bg-primary/10"
+                                      className="inline-flex max-w-full items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-1.5 py-0.5 text-left text-[11px] font-medium text-primary transition hover:bg-primary/10"
                                     >
                                       <Building2
                                         className="size-3 shrink-0"
@@ -1535,11 +1606,11 @@ export function SellerSalesPage({
                               <Button
                                 type="button"
                                 size="sm"
-                                className="h-8 shrink-0 self-end sm:self-center"
+                                className="h-7 shrink-0 self-end px-2.5 text-xs sm:self-center"
                                 disabled={!variant.isActive}
                                 onClick={() => addVariant(product, variant)}
                               >
-                                <Plus className="size-4" aria-hidden />
+                                <Plus className="size-3.5" aria-hidden />
                                 Agregar
                               </Button>
                             ) : null}
@@ -1590,6 +1661,9 @@ export function SellerSalesPage({
                     className="h-10 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <option value="">Seleccionar vendedor</option>
+                    <option value={CURRENT_ADMIN_SELLER_VALUE}>
+                      ADMIN · {currentAdminName}
+                    </option>
                     {sellers.map((seller) => (
                       <option key={seller.id} value={seller.id}>
                         {seller.code} ·{' '}
@@ -1798,11 +1872,11 @@ export function SellerSalesPage({
               </div>
 
               {cart.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-border px-3 py-7 text-center text-sm text-muted-foreground">
+                <p className="rounded-xl border border-dashed border-border px-3 py-5 text-center text-sm text-muted-foreground">
                   Agregue o escanee productos para comenzar.
                 </p>
               ) : (
-                <div className="space-y-3">
+                <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
                   {cart.map((item) => (
                     <div
                       key={item.variantId}
@@ -1905,7 +1979,19 @@ export function SellerSalesPage({
                             className="h-9"
                           />
                           <p className="text-[11px] text-muted-foreground">
-                            Máx.: {formatCurrency(lineSubtotal(item))}
+                            Máx. desc.:{' '}
+                            {formatCurrency(
+                              item.minSalePrice &&
+                                Number(item.minSalePrice) > 0 &&
+                                Number(item.minSalePrice) < (Number(item.unitPrice) || 0)
+                                ? Math.max(
+                                    0,
+                                    ((Number(item.unitPrice) || 0) -
+                                      Number(item.minSalePrice)) *
+                                      Math.max(1, Number(item.quantity) || 1),
+                                  )
+                                : lineSubtotal(item),
+                            )}
                           </p>
                         </div>
 
