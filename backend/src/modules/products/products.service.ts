@@ -1329,38 +1329,37 @@ export class ProductsService {
   // PRODUCTOS
   // ===========================================================================
 
-  private async generateNextProductCode(
-    tx: Prisma.TransactionClient,
-  ): Promise<string> {
-    const prefix = 'PROD-';
+private async generateNextProductCode(
+  tx: Prisma.TransactionClient,
+): Promise<string> {
+  const prefix = 'PROD-';
 
-    const lastProduct = await tx.product.findFirst({
-      where: {
-        code: {
-          startsWith: prefix,
-          mode: 'insensitive',
-        },
+  const rows = await tx.product.findMany({
+    where: {
+      code: {
+        startsWith: prefix,
+        mode: 'insensitive',
       },
-      orderBy: {
-        createdAt: 'desc',
-      },
-      select: {
-        code: true,
-      },
-    });
+    },
+    select: {
+      code: true,
+    },
+  });
 
-    const match = lastProduct?.code
-      ? /^PROD-(\d+)$/i.exec(lastProduct.code.trim())
-      : null;
-
-    const lastNumber = match ? Number(match[1]) : 0;
-    const nextNumber =
-      Number.isSafeInteger(lastNumber) && lastNumber >= 0
-        ? lastNumber + 1
-        : 1;
-
-    return `${prefix}${String(nextNumber).padStart(3, '0')}`;
+  let maxNumber = 0;
+  for (const row of rows) {
+    const match = /^PROD-(\d+)$/i.exec(row.code.trim());
+    if (match) {
+      const num = Number(match[1]);
+      if (Number.isSafeInteger(num) && num > maxNumber) {
+        maxNumber = num;
+      }
+    }
   }
+
+  return `${prefix}${String(maxNumber + 1).padStart(3, '0')}`;
+}
+
 
   private async initializeVariantStockEntries(
     tx: Prisma.TransactionClient,
