@@ -1240,12 +1240,13 @@ export function SellerSalesPage({
       return;
     }
 
-    const belowMinimumUnitPrice = undefined;
+    const belowMinimumUnitPrice: CartItem | undefined = undefined;
 
     if (belowMinimumUnitPrice) {
+      const item: CartItem = belowMinimumUnitPrice;
       toast.error(
-        `El precio unitario de "${belowMinimumUnitPrice.sku}" no puede ser inferior a ${formatCurrency(
-          Number(belowMinimumUnitPrice.minSalePrice),
+        `El precio unitario de "${item.sku}" no puede ser inferior a ${formatCurrency(
+          Number(item.minSalePrice),
         )}.`,
       );
       return;
