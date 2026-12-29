@@ -274,10 +274,6 @@ export class SalesOrdersService {
     return variants;
   }
 
-  /**
-   * Calcula el importe final del ítem aplicando el descuento por producto:
-   * si el producto se vende a 10 Bs y se descuentan 2 Bs, se registra 8 Bs en `total`.
-   */
   private calculateItem(item: CreateSalesOrderDto['items'][number]) {
     const quantity = new Prisma.Decimal(item.quantity);
     const unitPrice = new Prisma.Decimal(item.unitPrice);
@@ -363,8 +359,6 @@ export class SalesOrdersService {
       const variant = byId.get(item.variantId);
       if (!variant?.minSalePrice) continue;
 
-      // La validación se orienta a la ganancia por unidad/línea sin bloquear por el precio mínimo bruto
-      // cuando el valor configurado supera la ganancia esperada.
       const line = this.calculateItem(item);
       const effectivePrice = line.quantity.greaterThan(0)
         ? line.total.div(line.quantity).toDecimalPlaces(2)
@@ -1051,8 +1045,11 @@ export class SalesOrdersService {
   async update(user: AuthenticatedUser, id: string, dto: UpdateSalesOrderDto, meta: RequestMeta) {
     const before = await this.findOrderOrThrow(id);
     this.assertOrderScope(user, before);
-    if (before.status !== OrderStatus.DRAFT) {
-      throw new BusinessRuleError('SALES_ORDER_NOT_EDITABLE', 'Solo se pueden modificar ventas en estado DRAFT.');
+    if (before.status === OrderStatus.CANCELLED) {
+      throw new BusinessRuleError(
+        'SALES_ORDER_NOT_EDITABLE',
+        'No se pueden modificar ventas canceladas.',
+      );
     }
 
     const nextWarehouseId = dto.warehouseId ?? before.warehouseId;
@@ -1066,12 +1063,171 @@ export class SalesOrdersService {
     const totals = dto.items ? this.calculateItems(dto.items) : null;
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const current = await tx.salesOrder.findUnique({ where: { id }, select: { status: true } });
-      if (!current) throw new NotFoundError('SALES_ORDER_NOT_FOUND', 'La venta solicitada no existe.');
-      if (current.status !== OrderStatus.DRAFT) {
-        throw new BusinessRuleError('SALES_ORDER_NOT_EDITABLE', 'La venta dejó de estar en borrador y no puede modificarse.');
+      const current = await tx.salesOrder.findUnique({
+        where: { id },
+        include: { items: true, payments: true, movements: true },
+      });
+      if (!current) {
+        throw new NotFoundError('SALES_ORDER_NOT_FOUND', 'La venta solicitada no existe.');
       }
-      if (dto.items && totals) await tx.salesOrderItem.deleteMany({ where: { salesOrderId: id } });
+      if (current.status === OrderStatus.CANCELLED) {
+        throw new BusinessRuleError(
+          'SALES_ORDER_NOT_EDITABLE',
+          'La venta está cancelada y no puede modificarse.',
+        );
+      }
+
+      if (dto.items && totals && current.status === OrderStatus.CONFIRMED) {
+        const oldQtyByVariant = new Map<string, Prisma.Decimal>();
+        for (const oldItem of current.items) {
+          const prev = oldQtyByVariant.get(oldItem.variantId) ?? new Prisma.Decimal(0);
+          oldQtyByVariant.set(oldItem.variantId, prev.plus(oldItem.quantity));
+        }
+
+        const newQtyByVariant = new Map<string, Prisma.Decimal>();
+        for (const newItem of totals.items) {
+          const prev = newQtyByVariant.get(newItem.variantId) ?? new Prisma.Decimal(0);
+          newQtyByVariant.set(newItem.variantId, prev.plus(newItem.quantity));
+        }
+
+        const allVariantIds = new Set<string>([
+          ...oldQtyByVariant.keys(),
+          ...newQtyByVariant.keys(),
+        ]);
+
+        let movSeq = current.movements.length;
+        for (const variantId of allVariantIds) {
+          const oldQty = oldQtyByVariant.get(variantId) ?? new Prisma.Decimal(0);
+          const newQty = newQtyByVariant.get(variantId) ?? new Prisma.Decimal(0);
+          const delta = newQty.minus(oldQty);
+
+          if (delta.greaterThan(0)) {
+            const stock = await tx.warehouseStock.findUnique({
+              where: { warehouseId_variantId: { warehouseId: nextWarehouseId, variantId } },
+            });
+            if (!stock) {
+              throw new BusinessRuleError(
+                'SALES_INSUFFICIENT_STOCK',
+                `No existe stock registrado para la variante ${variantId}.`,
+              );
+            }
+            const available = stock.quantity.minus(stock.reservedQuantity);
+            if (available.lessThan(delta)) {
+              throw new BusinessRuleError(
+                'SALES_INSUFFICIENT_STOCK',
+                `Stock insuficiente para la variante ${variantId}. Disponible: ${available.toString()}, adicional requerido: ${delta.toString()}.`,
+              );
+            }
+            const previousBalance = stock.quantity;
+            const newBalance = previousBalance.minus(delta);
+            const changed = await tx.warehouseStock.updateMany({
+              where: { id: stock.id, quantity: stock.quantity, reservedQuantity: stock.reservedQuantity },
+              data: { quantity: { decrement: delta } },
+            });
+            if (changed.count !== 1) {
+              throw new ConflictError(
+                'SALES_STOCK_CONCURRENT_CHANGE',
+                'El stock cambió durante la edición. Vuelva a intentar.',
+              );
+            }
+            movSeq += 1;
+            await tx.inventoryMovement.create({
+              data: {
+                code: `MOV-${current.code}-ED${String(movSeq).padStart(2, '0')}`,
+                type: InventoryMovementType.EXIT,
+                status: InventoryMovementStatus.CONFIRMED,
+                warehouseId: nextWarehouseId,
+                variantId,
+                salesOrderId: current.id,
+                quantity: delta,
+                previousBalance,
+                newBalance,
+                reason: 'Ajuste por edición de venta confirmada',
+                reference: current.code,
+                notes: `Incremento/agregado en edición de venta ${current.code}.`,
+                createdByUserId: user.id,
+                approvedByUserId: user.id,
+                confirmedAt: new Date(),
+              },
+            });
+          } else if (delta.lessThan(0)) {
+            const returnQty = delta.abs();
+            const stock = await tx.warehouseStock.findUnique({
+              where: { warehouseId_variantId: { warehouseId: nextWarehouseId, variantId } },
+            });
+            if (stock) {
+              const previousBalance = stock.quantity;
+              const newBalance = previousBalance.plus(returnQty);
+              const changed = await tx.warehouseStock.updateMany({
+                where: { id: stock.id, quantity: stock.quantity, reservedQuantity: stock.reservedQuantity },
+                data: { quantity: { increment: returnQty } },
+              });
+              if (changed.count !== 1) {
+                throw new ConflictError(
+                  'SALES_STOCK_CONCURRENT_CHANGE',
+                  'El stock cambió durante la edición. Vuelva a intentar.',
+                );
+              }
+              movSeq += 1;
+              await tx.inventoryMovement.create({
+                data: {
+                  code: `MOV-${current.code}-ED${String(movSeq).padStart(2, '0')}`,
+                  type: InventoryMovementType.ENTRY,
+                  status: InventoryMovementStatus.CONFIRMED,
+                  warehouseId: nextWarehouseId,
+                  variantId,
+                  salesOrderId: current.id,
+                  quantity: returnQty,
+                  previousBalance,
+                  newBalance,
+                  reason: 'Devolución por edición de venta confirmada',
+                  reference: current.code,
+                  notes: `Reducción/retiro en edición de venta ${current.code}.`,
+                  createdByUserId: user.id,
+                  approvedByUserId: user.id,
+                  confirmedAt: new Date(),
+                },
+              });
+            }
+          }
+        }
+      }
+
+      if (dto.items && totals) {
+        const oldItemIds = current.items.map((item) => item.id);
+        if (oldItemIds.length > 0) {
+          await tx.inventoryMovement.updateMany({
+            where: {
+              salesOrderItemId: { in: oldItemIds },
+            },
+            data: { salesOrderItemId: null },
+          });
+        }
+        await tx.salesOrderItem.deleteMany({ where: { salesOrderId: id } });
+      }
+
+      const paidFromPayments = current.payments
+        .reduce((sum, p) => sum.plus(p.amount), new Prisma.Decimal(0))
+        .toDecimalPlaces(2);
+      const effectivePaid =
+        current.status === OrderStatus.CONFIRMED
+          ? paidFromPayments.greaterThan(0)
+            ? paidFromPayments
+            : new Prisma.Decimal(current.paidAmount).toDecimalPlaces(2)
+          : new Prisma.Decimal(0);
+
+      const nextTotal = totals ? totals.total : new Prisma.Decimal(current.total).toDecimalPlaces(2);
+      const rawBalance = nextTotal.minus(effectivePaid).toDecimalPlaces(2);
+      const nextBalanceDue = rawBalance.lessThan(0) ? new Prisma.Decimal(0) : rawBalance;
+      const nextPaymentStatus =
+        current.status === OrderStatus.CONFIRMED
+          ? nextBalanceDue.lessThanOrEqualTo(0.009)
+            ? PaymentStatus.PAID
+            : effectivePaid.greaterThan(0)
+              ? PaymentStatus.PARTIAL
+              : PaymentStatus.UNPAID
+          : PaymentStatus.UNPAID;
+
       return tx.salesOrder.update({
         where: { id },
         data: {
@@ -1083,8 +1239,9 @@ export class SalesOrdersService {
                 subtotal: totals.subtotal,
                 tax: totals.tax,
                 total: totals.total,
-                paidAmount: new Prisma.Decimal(0),
-                balanceDue: totals.total,
+                paidAmount: effectivePaid,
+                balanceDue: nextBalanceDue,
+                paymentStatus: nextPaymentStatus,
                 items: {
                   create: totals.items.map((item) => ({
                     variantId: item.variantId,
@@ -1107,8 +1264,18 @@ export class SalesOrdersService {
       action: 'SALES_ORDER_UPDATED',
       entityType: 'salesOrder',
       entityId: id,
-      beforeData: { code: before.code, status: before.status, total: before.total.toString() },
-      afterData: { code: updated.code, status: updated.status, total: updated.total.toString() },
+      beforeData: {
+        code: before.code,
+        status: before.status,
+        total: before.total.toString(),
+        balanceDue: before.balanceDue.toString(),
+      },
+      afterData: {
+        code: updated.code,
+        status: updated.status,
+        total: updated.total.toString(),
+        balanceDue: updated.balanceDue.toString(),
+      },
       ...meta,
     });
     return updated;
