@@ -614,20 +614,26 @@ export function AdminSalesPage(): React.JSX.Element {
         </p>
       </div>
 
-      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-end">
+      {/* Sector de búsqueda marcado en azul con título "Buscar Producto" */}
+      <div className="flex flex-col gap-3 rounded-xl border-2 border-blue-500 bg-blue-50/80 p-4 shadow-xs dark:border-blue-500/70 dark:bg-blue-950/35 sm:flex-row sm:items-end">
         <div className="flex-1 space-y-1.5">
-          <Label htmlFor="sales-search">Buscar</Label>
+          <Label
+            htmlFor="sales-search"
+            className="font-bold text-blue-900 dark:text-blue-200"
+          >
+            Buscar Producto
+          </Label>
           <div className="relative">
             <Search
-              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-blue-700 dark:text-blue-300"
               aria-hidden
             />
             <Input
               id="sales-search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="Código, cliente o vendedor"
-              className="pl-9"
+              placeholder="Buscar producto, código, cliente o vendedor..."
+              className="border-blue-400 bg-white pl-9 focus-visible:border-blue-600 focus-visible:ring-blue-500 dark:border-blue-600 dark:bg-slate-950"
             />
           </div>
         </div>

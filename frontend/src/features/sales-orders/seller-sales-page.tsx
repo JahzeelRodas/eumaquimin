@@ -12,6 +12,7 @@ import {
   ImagePlus,
   Loader2,
   Minus,
+  Pencil,
   Plus,
   Printer,
   QrCode,
@@ -27,6 +28,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { IScannerControls } from '@zxing/browser';
 import { toast } from 'sonner';
 
+import { EditSaleDialog } from './edit-sale-dialog';
 import {
   RegisterPaymentDialog,
   type RegisterPaymentPayload,
@@ -543,6 +545,8 @@ export function SellerSalesPage({
 
   const [receiptOrder, setReceiptOrder] = useState<SaleOrderReceiptData | null>(null);
   const [paymentOrderTarget, setPaymentOrderTarget] =
+    useState<SellerSaleOrderItem | null>(null);
+  const [editOrderTarget, setEditOrderTarget] =
     useState<SellerSaleOrderItem | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<SellerSaleOrderItem | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
@@ -1240,18 +1244,6 @@ export function SellerSalesPage({
       return;
     }
 
-    const belowMinimumUnitPrice: CartItem | undefined = undefined;
-
-    if (belowMinimumUnitPrice) {
-      const item: CartItem = belowMinimumUnitPrice;
-      toast.error(
-        `El precio unitario de "${item.sku}" no puede ser inferior a ${formatCurrency(
-          Number(item.minSalePrice),
-        )}.`,
-      );
-      return;
-    }
-
     const explicitSellerId =
       adminMode && sellerId && sellerId !== CURRENT_ADMIN_SELLER_VALUE
         ? sellerId
@@ -1452,14 +1444,29 @@ export function SellerSalesPage({
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_24rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]">
         <div className="space-y-4">
-          <div className="rounded-xl border border-border bg-card p-3.5 shadow-xs sm:p-4">
+          {/* Sector de búsqueda marcado en azul con título "Buscar Producto" */}
+          <div className="space-y-2 rounded-xl border-2 border-blue-500 bg-blue-50/80 p-3.5 shadow-xs dark:border-blue-500/70 dark:bg-blue-950/35 sm:p-4">
+            <div className="flex items-center justify-between gap-2">
+              <Label
+                htmlFor="pos-product-search"
+                className="flex items-center gap-1.5 text-sm font-bold text-blue-900 dark:text-blue-200"
+              >
+                <Search className="size-4 text-blue-700 dark:text-blue-300" aria-hidden />
+                Buscar Producto
+              </Label>
+              <span className="rounded-full bg-blue-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                Catálogo
+              </span>
+            </div>
+
             <div className="flex flex-col gap-2.5 sm:flex-row">
               <div className="relative flex-1">
                 <Search
-                  className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                  className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-blue-700 dark:text-blue-300"
                   aria-hidden
                 />
                 <Input
+                  id="pos-product-search"
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
                   onKeyDown={(event) => {
@@ -1469,13 +1476,12 @@ export function SellerSalesPage({
                     }
                   }}
                   placeholder="Buscar por nombre, código, SKU o código de barras..."
-                  className="h-11 pl-9"
+                  className="h-11 border-blue-400 bg-white pl-9 text-foreground focus-visible:border-blue-600 focus-visible:ring-blue-500 dark:border-blue-600 dark:bg-slate-950"
                 />
               </div>
               <Button
                 type="button"
-                variant="secondary"
-                className="h-11 shrink-0"
+                className="h-11 shrink-0 bg-blue-600 text-white hover:bg-blue-700 dark:bg-blue-600 dark:hover:bg-blue-500"
                 onClick={() => setScannerOpen(true)}
                 disabled={isScanningLookup}
               >
@@ -2173,6 +2179,17 @@ export function SellerSalesPage({
                       </TableCell>
                       <TableCell>
                         <div className="flex justify-end gap-1.5">
+                          {sale.status === 'DRAFT' ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setEditOrderTarget(sale)}
+                            >
+                              <Pencil className="size-3.5" aria-hidden />
+                              Editar
+                            </Button>
+                          ) : null}
                           {sale.status === 'DRAFT' && canPay ? (
                             <Button
                               type="button"
@@ -2412,6 +2429,20 @@ export function SellerSalesPage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+<EditSaleDialog
+  order={editOrderTarget}
+  onClose={() => setEditOrderTarget(null)}
+  onSaved={async () => {
+    setEditOrderTarget(null);
+    await Promise.all([
+      loadContext(),
+      loadProducts(),
+      loadSales(salesPage),
+    ]);
+  }}
+/>
+
 
       <RegisterPaymentDialog
         order={paymentOrderTarget}
