@@ -1045,7 +1045,7 @@ export function SellerSalesPage({
         if (item.variantId !== variantId) return item;
         if (quantity < 1) return item;
         if (quantity > item.available) {
-          toast.error(`Solo hay ${item.available} unidades disponibles.`);
+          toast.error(`Solo hay ${item.available} unidade disponibles.`);
           return item;
         }
         return { ...item, quantity };
