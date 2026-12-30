@@ -516,6 +516,7 @@ export function SellerSalesPage({
   const [customerId, setCustomerId] = useState('');
   const [isCreatingCustomer, setIsCreatingCustomer] = useState(false);
   const [newCustomer, setNewCustomer] = useState<NewCustomerFormState>(EMPTY_NEW_CUSTOMER);
+  const [isRegisteringCustomer, setIsRegisteringCustomer] = useState(false);
   const [notes, setNotes] = useState('');
 
   const [search, setSearch] = useState('');
@@ -1082,6 +1083,55 @@ export function SellerSalesPage({
       }
       return next;
     });
+  }
+
+  async function handleRegisterCustomerOnly(): Promise<void> {
+    const legalName = newCustomer.legalName.trim();
+    if (!legalName) {
+      toast.error('Ingrese la razón social o nombre del nuevo cliente.');
+      return;
+    }
+
+    const email = newCustomer.email.trim();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      toast.error('Ingrese un correo electrónico válido para el cliente.');
+      return;
+    }
+
+    setIsRegisteringCustomer(true);
+    try {
+      const created = await apiFetch<Customer>('/customers', {
+        method: 'POST',
+        body: {
+          legalName,
+          ...(newCustomer.tradeName.trim()
+            ? { tradeName: newCustomer.tradeName.trim() }
+            : {}),
+          ...(newCustomer.taxId.trim() ? { taxId: newCustomer.taxId.trim() } : {}),
+          ...(newCustomer.phone.trim() ? { phone: newCustomer.phone.trim() } : {}),
+          ...(email ? { email } : {}),
+          ...(newCustomer.address.trim()
+            ? { address: newCustomer.address.trim() }
+            : {}),
+        },
+      });
+
+      toast.success(
+        `Cliente "${created.tradeName || created.legalName}" registrado correctamente.`,
+      );
+      await loadCustomers();
+      if (created?.id) {
+        setCustomerId(created.id);
+      }
+      setNewCustomer(EMPTY_NEW_CUSTOMER);
+      setIsCreatingCustomer(false);
+    } catch (err) {
+      toast.error('No se pudo registrar el cliente', {
+        description: getErrorMessage(err),
+      });
+    } finally {
+      setIsRegisteringCustomer(false);
+    }
   }
 
   async function confirmDraftSale(order: SellerSaleOrderItem): Promise<void> {
@@ -1855,6 +1905,21 @@ export function SellerSalesPage({
                         className="h-9"
                       />
                     </div>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-9 w-full font-semibold"
+                      onClick={() => void handleRegisterCustomerOnly()}
+                      disabled={isRegisteringCustomer || !newCustomer.legalName.trim()}
+                    >
+                      {isRegisteringCustomer ? (
+                        <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                      ) : (
+                        <UserPlus className="size-3.5" aria-hidden />
+                      )}
+                      {isRegisteringCustomer ? 'Registrando cliente…' : 'Registrar'}
+                    </Button>
                   </div>
                 ) : canReadCustomers ? (
                   <select
