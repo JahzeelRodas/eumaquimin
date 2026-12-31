@@ -115,6 +115,25 @@ function getQrIsActive(acc: PaymentQrAccountOption): boolean {
   return true;
 }
 
+function getBaseOrigin(): string {
+  const rawApiUrl = (process.env.NEXT_PUBLIC_API_URL || '').trim();
+  if (rawApiUrl) {
+    if (rawApiUrl.startsWith('http://') || rawApiUrl.startsWith('https://')) {
+      return rawApiUrl
+        .replace(/\/api\/v1\/?$/, '')
+        .replace(/\/api\/?$/, '')
+        .replace(/\/+$/, '');
+    }
+    if (typeof window !== 'undefined' && rawApiUrl.startsWith('/')) {
+      return window.location.origin;
+    }
+  }
+  if (typeof window !== 'undefined') {
+    return window.location.origin;
+  }
+  return 'http://localhost:3001';
+}
+
 function resolveQrImageUrl(url?: string | null): string {
   const clean = (url || '').trim();
   if (!clean) return '';
@@ -128,17 +147,7 @@ function resolveQrImageUrl(url?: string | null): string {
   }
 
   const normalizedPath = clean.startsWith('/') ? clean : `/${clean}`;
-  const rawApiUrl = (process.env.NEXT_PUBLIC_API_URL || '').trim();
-
-  if (rawApiUrl) {
-    const origin = rawApiUrl
-      .replace(/\/api\/v1\/?$/, '')
-      .replace(/\/api\/?$/, '')
-      .replace(/\/+$/, '');
-    if (origin) return `${origin}${normalizedPath}`;
-  }
-
-  return `http://localhost:3001${normalizedPath}`;
+  return `${getBaseOrigin()}${normalizedPath}`;
 }
 
 function resolveQrFallbackUrl(url?: string | null): string {
@@ -148,16 +157,13 @@ function resolveQrFallbackUrl(url?: string | null): string {
     return clean.replace('/uploads/', '/api/v1/uploads/');
   }
   const normalizedPath = clean.startsWith('/') ? clean : `/${clean}`;
-  const rawApiUrl = (process.env.NEXT_PUBLIC_API_URL || '').trim();
-  if (rawApiUrl) {
-    const base = rawApiUrl.replace(/\/+$/, '');
-    if (base.endsWith('/api/v1') && normalizedPath.startsWith('/uploads/')) {
-      return `${base}${normalizedPath}`;
-    }
-    const origin = base.replace(/\/api\/v1\/?$/, '').replace(/\/api\/?$/, '');
-    if (origin) return `${origin}/api/v1${normalizedPath}`;
-  }
-  return `http://localhost:3001/api/v1${normalizedPath}`;
+  const origin = getBaseOrigin();
+  const cleanPath = normalizedPath.startsWith('/api/v1/')
+    ? normalizedPath
+    : normalizedPath.startsWith('/uploads/')
+      ? `/api/v1${normalizedPath}`
+      : `/api/v1${normalizedPath}`;
+  return `${origin}${cleanPath}`;
 }
 
 interface CurrentSessionUser {
