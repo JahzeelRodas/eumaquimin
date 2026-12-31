@@ -116,22 +116,28 @@ function getQrIsActive(acc: PaymentQrAccountOption): boolean {
 }
 
 function getBaseOrigin(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin.replace(/\/+$/, '');
+  }
   const rawApiUrl = (process.env.NEXT_PUBLIC_API_URL || '').trim();
-  if (rawApiUrl) {
-    if (rawApiUrl.startsWith('http://') || rawApiUrl.startsWith('https://')) {
-      return rawApiUrl
-        .replace(/\/api\/v1\/?$/, '')
-        .replace(/\/api\/?$/, '')
-        .replace(/\/+$/, '');
-    }
-    if (typeof window !== 'undefined' && rawApiUrl.startsWith('/')) {
-      return window.location.origin;
-    }
+  if (rawApiUrl.startsWith('http://') || rawApiUrl.startsWith('https://')) {
+    return rawApiUrl
+      .replace(/\/api\/v1\/?$/, '')
+      .replace(/\/api\/?$/, '')
+      .replace(/\/+$/, '');
   }
-  if (typeof window !== 'undefined') {
-    return window.location.origin;
+  return 'https://test.eumaquimin.com';
+}
+
+function toApiUploadsPath(rawPath: string): string {
+  const normalizedPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  if (normalizedPath.startsWith('/api/v1/')) {
+    return normalizedPath;
   }
-  return 'http://localhost:3001';
+  if (normalizedPath.startsWith('/uploads/')) {
+    return `/api/v1${normalizedPath}`;
+  }
+  return `/api/v1${normalizedPath}`;
 }
 
 function resolveQrImageUrl(url?: string | null): string {
@@ -146,24 +152,24 @@ function resolveQrImageUrl(url?: string | null): string {
     return clean;
   }
 
-  const normalizedPath = clean.startsWith('/') ? clean : `/${clean}`;
-  return `${getBaseOrigin()}${normalizedPath}`;
+  return `${getBaseOrigin()}${toApiUploadsPath(clean)}`;
 }
 
 function resolveQrFallbackUrl(url?: string | null): string {
   const clean = (url || '').trim();
   if (!clean) return '';
   if (clean.startsWith('http://') || clean.startsWith('https://')) {
+    if (clean.includes('/api/v1/uploads/')) {
+      return clean.replace('/api/v1/uploads/', '/uploads/');
+    }
     return clean.replace('/uploads/', '/api/v1/uploads/');
   }
+
   const normalizedPath = clean.startsWith('/') ? clean : `/${clean}`;
-  const origin = getBaseOrigin();
-  const cleanPath = normalizedPath.startsWith('/api/v1/')
-    ? normalizedPath
-    : normalizedPath.startsWith('/uploads/')
-      ? `/api/v1${normalizedPath}`
-      : `/api/v1${normalizedPath}`;
-  return `${origin}${cleanPath}`;
+  const fallbackPath = normalizedPath.startsWith('/api/v1/uploads/')
+    ? normalizedPath.replace('/api/v1/uploads/', '/uploads/')
+    : normalizedPath;
+  return `${getBaseOrigin()}${fallbackPath}`;
 }
 
 interface CurrentSessionUser {
