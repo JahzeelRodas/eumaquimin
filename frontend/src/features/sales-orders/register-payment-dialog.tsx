@@ -22,6 +22,12 @@ export interface RegisterPaymentPayload {
   notes?: string;
 }
 
+export interface PaymentOrderWithBalance extends SalesOrder {
+  paidAmount?: string | number | null;
+  balanceDue?: string | number | null;
+  payments?: Array<{ amount?: string | number | null }>;
+}
+
 interface PaymentQrAccountOption {
   id: string;
   code?: string | null;
@@ -102,18 +108,22 @@ function resolveQrFallbackUrl(url?: string | null): string {
 }
 
 interface RegisterPaymentDialogProps {
-  order: SalesOrder | null;
+  order: PaymentOrderWithBalance | null;
   submitting?: boolean;
   onClose: () => void;
   onSubmit: (orderId: string, payload: RegisterPaymentPayload) => Promise<void> | void;
 }
 
-function getOrderFinancials(order: SalesOrder) {
+function getOrderFinancials(order: PaymentOrderWithBalance) {
   const total = Number(order.total) || 0;
   const paid =
     order.paidAmount !== undefined && order.paidAmount !== null
       ? Number(order.paidAmount) || 0
-      : (order.payments ?? []).reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+      : (order.payments ?? []).reduce(
+          (sum: number, p: { amount?: string | number | null }) =>
+            sum + (Number(p.amount) || 0),
+          0,
+        );
   const balanceDue =
     order.balanceDue !== undefined && order.balanceDue !== null
       ? Math.max(0, Number(order.balanceDue) || 0)
@@ -232,7 +242,7 @@ export function RegisterPaymentDialog({
 
   if (!order) return null;
 
-  const currentOrder = order;
+  const currentOrder: PaymentOrderWithBalance = order;
   const customerName =
     currentOrder.customer?.tradeName ||
     currentOrder.customer?.legalName ||
@@ -582,4 +592,3 @@ export function RegisterPaymentDialog({
     </div>
   );
 }
-

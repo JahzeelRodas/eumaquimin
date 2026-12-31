@@ -246,7 +246,7 @@ export function PaymentQrAccountsPage(): React.JSX.Element {
     });
   }, [accounts, search, onlyActive]);
 
-  function openCreate(): void {
+  const openCreate = useCallback((): void => {
     const nextNumber = accounts.length + 1;
     clearLocalBlob();
     setFormPreviewBroken(false);
@@ -257,7 +257,7 @@ export function PaymentQrAccountsPage(): React.JSX.Element {
       code: `QR-${nextNumber}`,
     });
     setFormOpen(true);
-  }
+  }, [accounts.length, clearLocalBlob]);
 
   function openEdit(acc: PaymentQrAccount): void {
     const assignment = getAccountAssignment(acc);
@@ -554,13 +554,19 @@ export function PaymentQrAccountsPage(): React.JSX.Element {
       </Card>
 
       {filteredAccounts.length === 0 ? (
-        <EmptyState
-          icon={QrCode}
-          title="No hay cuentas QR configuradas"
-          description="Suba la imagen QR de su banca móvil para habilitar el cobro por QR en ventas."
-          actionLabel="Registrar cuenta QR"
-          onAction={openCreate}
-        />
+        <div className="space-y-3">
+          <EmptyState
+            icon={QrCode}
+            title="No hay cuentas QR configuradas"
+            description="Suba la imagen QR de su banca móvil para habilitar el cobro por QR en ventas."
+          />
+          <div className="flex justify-center">
+            <Button type="button" onClick={openCreate}>
+              <Plus className="size-4" aria-hidden />
+              Registrar cuenta QR
+            </Button>
+          </div>
+        </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {filteredAccounts.map((acc) => {
@@ -748,7 +754,6 @@ export function PaymentQrAccountsPage(): React.JSX.Element {
               </div>
             </div>
 
-            {/* Subida y vista previa de imagen QR */}
             <div className="flex flex-col gap-3 rounded-xl border border-border bg-muted/25 p-3.5 sm:flex-row sm:items-center">
               <div className="flex size-24 shrink-0 items-center justify-center rounded-xl border border-border bg-white">
                 {activeFormPreview ? (
@@ -821,7 +826,6 @@ export function PaymentQrAccountsPage(): React.JSX.Element {
               </div>
             </div>
 
-            {/* Asignación a todos los vendedores o vendedores específicos */}
             <div className="space-y-2.5 rounded-xl border border-border p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
