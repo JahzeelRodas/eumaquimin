@@ -55,6 +55,10 @@ const salesOrderInclude = {
       id: true,
       code: true,
       isActive: true,
+      assignedQrAccountId: true,
+      assignedQrAccount: {
+        select: { id: true, code: true, label: true, holderName: true, bankName: true, isActive: true },
+      },
       user: { select: { id: true, firstName: true, lastName: true, email: true } },
       branches: { select: { branchId: true, branch: { select: { id: true, code: true, name: true } } } },
     },
@@ -92,6 +96,10 @@ const salesOrderInclude = {
       reference: true,
       notes: true,
       createdAt: true,
+      qrAccountId: true,
+      qrAccount: {
+        select: { id: true, code: true, label: true, holderName: true, bankName: true },
+      },
       receivedBy: { select: { id: true, firstName: true, lastName: true } },
     },
   },
@@ -461,6 +469,44 @@ export class SalesOrdersService {
     };
   }
 
+  /**
+   * Cuenta QR destino de un pago QR: la seleccionada al cobrar o, si no se
+   * envió ninguna, la asignada por defecto al vendedor de la venta.
+   * Para pagos en efectivo no aplica (null). Lanza error de negocio si el
+   * pago es QR y no se puede determinar una cuenta activa.
+   */
+  private async resolveQrAccount(
+    tx: Prisma.TransactionClient,
+    seller: { assignedQrAccountId: string | null },
+    paymentMethod: PaymentMethod,
+    requestedQrAccountId?: string,
+  ): Promise<{ id: string; code: string; label: string; holderName: string } | null> {
+    if (paymentMethod !== PaymentMethod.QR) return null;
+
+    const qrAccountId = requestedQrAccountId ?? seller.assignedQrAccountId ?? undefined;
+    if (!qrAccountId) {
+      throw new BusinessRuleError(
+        'SALES_QR_ACCOUNT_REQUIRED',
+        'Para cobrar por QR debe seleccionar la cuenta QR de Banca Móvil destino (o asignar una cuenta QR por defecto al vendedor).',
+      );
+    }
+
+    const account = await tx.paymentQrAccount.findUnique({
+      where: { id: qrAccountId },
+      select: { id: true, code: true, label: true, holderName: true, isActive: true },
+    });
+    if (!account) {
+      throw new BusinessRuleError('QR_ACCOUNT_NOT_FOUND', 'La cuenta QR destino no existe.');
+    }
+    if (!account.isActive) {
+      throw new BusinessRuleError(
+        'QR_ACCOUNT_INACTIVE',
+        `La cuenta QR ${account.code} está inactiva. Seleccione otra cuenta QR para cobrar.`,
+      );
+    }
+    return account;
+  }
+
   private async generateSalesOrderCode(
     transaction: Prisma.TransactionClient,
     sellerId: string,
@@ -638,7 +684,38 @@ export class SalesOrdersService {
             branch: { select: { id: true, code: true, name: true } },
           },
         },
+        assignedQrAccount: {
+          select: {
+            id: true,
+            code: true,
+            label: true,
+            holderName: true,
+            bankName: true,
+            accountNumber: true,
+            qrImageUrl: true,
+            qrPayload: true,
+            isActive: true,
+          },
+        },
       },
+    });
+
+    const qrAccounts = await this.prisma.paymentQrAccount.findMany({
+      where: { isActive: true },
+      select: {
+        id: true,
+        code: true,
+        label: true,
+        holderName: true,
+        bankName: true,
+        accountNumber: true,
+        phone: true,
+        qrImageUrl: true,
+        qrPayload: true,
+        isActive: true,
+        sortOrder: true,
+      },
+      orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
     });
 
     const isManager = this.canManageOtherSellers(user);
@@ -698,8 +775,11 @@ export class SalesOrdersService {
             id: seller.id,
             code: seller.code,
             branches: seller.branches.map((item) => item.branch),
+            assignedQrAccountId: seller.assignedQrAccountId,
+            assignedQrAccount: seller.assignedQrAccount,
           }
         : null,
+      qrAccounts,
       warehouses,
       stats: {
         confirmedSales: allTime._count._all,
@@ -707,6 +787,168 @@ export class SalesOrdersService {
         todaySales: today._count._all,
         todayTotal: amount(today._sum.total),
       },
+    };
+  }
+
+  private formatQrAccountLabel(
+    qrAccount: { label?: string | null; holderName?: string | null; code?: string | null } | null | undefined,
+  ): string {
+    const rawLabel = qrAccount?.label?.trim();
+    if (rawLabel) {
+      return /^qr\b/i.test(rawLabel) ? rawLabel : `QR ${rawLabel}`;
+    }
+    const holder = qrAccount?.holderName?.trim();
+    if (holder) {
+      return `QR ${holder}`;
+    }
+    const code = qrAccount?.code?.trim();
+    return code ? `QR ${code}` : 'QR';
+  }
+
+  async getPaymentMethodsSummary(user: AuthenticatedUser, query: SalesOrderQueryDto) {
+    const orderWhere = this.buildListWhere(user, query);
+
+    const payments = await this.prisma.salesOrderPayment.findMany({
+      where: {
+        salesOrder: {
+          ...orderWhere,
+          status: query.status ?? OrderStatus.CONFIRMED,
+        },
+      },
+      select: {
+        amount: true,
+        paymentMethod: true,
+        qrAccountId: true,
+        qrAccount: {
+          select: {
+            id: true,
+            code: true,
+            label: true,
+            holderName: true,
+            bankName: true,
+            isActive: true,
+          },
+        },
+        salesOrder: {
+          select: {
+            id: true,
+            seller: {
+              select: {
+                id: true,
+                code: true,
+                assignedQrAccount: {
+                  select: {
+                    id: true,
+                    code: true,
+                    label: true,
+                    holderName: true,
+                    bankName: true,
+                    isActive: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    type BreakdownEntry = {
+      key: string;
+      method: PaymentMethod;
+      label: string;
+      qrAccountId: string | null;
+      qrCode: string | null;
+      holderName: string | null;
+      bankName: string | null;
+      amountDecimal: Prisma.Decimal;
+      paymentsCount: number;
+      orderIds: Set<string>;
+    };
+
+    const grouped = new Map<string, BreakdownEntry>();
+    let totalCollected = new Prisma.Decimal(0);
+    let cashTotal = new Prisma.Decimal(0);
+    let qrTotal = new Prisma.Decimal(0);
+    const countedOrders = new Set<string>();
+
+    for (const payment of payments) {
+      const amt = new Prisma.Decimal(payment.amount).toDecimalPlaces(2);
+      totalCollected = totalCollected.plus(amt);
+      countedOrders.add(payment.salesOrder.id);
+
+      if (payment.paymentMethod === PaymentMethod.CASH) {
+        cashTotal = cashTotal.plus(amt);
+        const key = 'CASH';
+        const existing = grouped.get(key) ?? {
+          key,
+          method: PaymentMethod.CASH,
+          label: 'Efectivo',
+          qrAccountId: null,
+          qrCode: null,
+          holderName: null,
+          bankName: null,
+          amountDecimal: new Prisma.Decimal(0),
+          paymentsCount: 0,
+          orderIds: new Set<string>(),
+        };
+        existing.amountDecimal = existing.amountDecimal.plus(amt);
+        existing.paymentsCount += 1;
+        existing.orderIds.add(payment.salesOrder.id);
+        grouped.set(key, existing);
+        continue;
+      }
+
+      if (payment.paymentMethod === PaymentMethod.QR) {
+        qrTotal = qrTotal.plus(amt);
+        const effectiveQr = payment.qrAccount ?? payment.salesOrder.seller?.assignedQrAccount ?? null;
+        const label = this.formatQrAccountLabel(effectiveQr);
+        const key = effectiveQr?.id ? `QR:${effectiveQr.id}` : `QR_LABEL:${label}`;
+
+        const existing = grouped.get(key) ?? {
+          key,
+          method: PaymentMethod.QR,
+          label,
+          qrAccountId: effectiveQr?.id ?? null,
+          qrCode: effectiveQr?.code ?? null,
+          holderName: effectiveQr?.holderName ?? null,
+          bankName: effectiveQr?.bankName ?? null,
+          amountDecimal: new Prisma.Decimal(0),
+          paymentsCount: 0,
+          orderIds: new Set<string>(),
+        };
+        existing.amountDecimal = existing.amountDecimal.plus(amt);
+        existing.paymentsCount += 1;
+        existing.orderIds.add(payment.salesOrder.id);
+        grouped.set(key, existing);
+      }
+    }
+
+    const breakdown = Array.from(grouped.values())
+      .map((item) => ({
+        key: item.key,
+        method: item.method,
+        label: item.label,
+        qrAccountId: item.qrAccountId,
+        qrCode: item.qrCode,
+        holderName: item.holderName,
+        bankName: item.bankName,
+        amount: item.amountDecimal.toDecimalPlaces(2).toFixed(2),
+        paymentsCount: item.paymentsCount,
+        ordersCount: item.orderIds.size,
+      }))
+      .sort((a, b) => Number(b.amount) - Number(a.amount));
+
+    const qrByAccount = breakdown.filter((item) => item.method === PaymentMethod.QR);
+
+    return {
+      totalCollected: totalCollected.toDecimalPlaces(2).toFixed(2),
+      cashTotal: cashTotal.toDecimalPlaces(2).toFixed(2),
+      qrTotal: qrTotal.toDecimalPlaces(2).toFixed(2),
+      paymentsCount: payments.length,
+      ordersCount: countedOrders.size,
+      breakdown,
+      qrByAccount,
     };
   }
 
@@ -919,8 +1161,21 @@ export class SalesOrdersService {
         {
           header: 'Métodos de pago',
           value: (row) =>
-            Array.from(new Set(row.payments.map((payment) => payment.paymentMethod))).join(', '),
-          width: 18,
+            Array.from(
+              new Set(
+                row.payments.map((payment) => {
+                  if (payment.paymentMethod === PaymentMethod.QR) {
+                    const effectiveQr = payment.qrAccount ?? row.seller?.assignedQrAccount ?? null;
+                    return this.formatQrAccountLabel(effectiveQr);
+                  }
+                  if (payment.paymentMethod === PaymentMethod.CASH) {
+                    return 'Efectivo';
+                  }
+                  return payment.paymentMethod;
+                }),
+              ),
+            ).join(', '),
+          width: 24,
         },
         {
           header: 'Referencias de pago',
@@ -1296,6 +1551,7 @@ export class SalesOrdersService {
       balanceDue: string;
       paymentStatus: PaymentStatus;
       paymentReference: string | null;
+      qrAccount: { id: string; code: string; label: string; holderName: string } | null;
     } | null = null;
 
     const result = await this.prisma.$transaction(async (tx) => {
@@ -1341,6 +1597,13 @@ export class SalesOrdersService {
         dto.amountReceived,
       );
 
+      const qrAccount = await this.resolveQrAccount(
+        tx,
+        order.seller,
+        paymentMethod,
+        dto.qrAccountId,
+      );
+
       if (calc.nextBalanceDue.greaterThan(0) && !order.customerId) {
         throw new BusinessRuleError(
           'SALES_CREDIT_CUSTOMER_REQUIRED',
@@ -1357,6 +1620,7 @@ export class SalesOrdersService {
         balanceDue: calc.nextBalanceDue.toFixed(2),
         paymentStatus: calc.paymentStatus,
         paymentReference,
+        qrAccount,
       };
 
       const movementRows: Array<{
@@ -1424,6 +1688,7 @@ export class SalesOrdersService {
       await tx.salesOrderPayment.create({
         data: {
           salesOrderId: order.id,
+          qrAccountId: qrAccount?.id ?? null,
           paymentMethod,
           amount: calc.amount,
           amountReceived: calc.amountReceived,
@@ -1485,6 +1750,7 @@ export class SalesOrdersService {
       balanceDue: string;
       paymentStatus: PaymentStatus;
       reference: string | null;
+      qrAccount: { id: string; code: string; label: string; holderName: string } | null;
     } | null = null;
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -1514,6 +1780,13 @@ export class SalesOrdersService {
         dto.amountReceived,
       );
 
+      const qrAccount = await this.resolveQrAccount(
+        tx,
+        order.seller,
+        paymentMethod,
+        dto.qrAccountId,
+      );
+
       paymentSummary = {
         paymentMethod,
         amountPaid: calc.amount.toFixed(2),
@@ -1523,11 +1796,13 @@ export class SalesOrdersService {
         balanceDue: calc.nextBalanceDue.toFixed(2),
         paymentStatus: calc.paymentStatus,
         reference,
+        qrAccount,
       };
 
       await tx.salesOrderPayment.create({
         data: {
           salesOrderId: order.id,
+          qrAccountId: qrAccount?.id ?? null,
           paymentMethod,
           amount: calc.amount,
           amountReceived: calc.amountReceived,

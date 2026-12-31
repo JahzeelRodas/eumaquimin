@@ -5,6 +5,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
+import { join } from 'path';
 import { AppModule } from './app.module';
 import { APP_CONFIG_KEYS } from './config/app.config';
 import { setupSwagger } from './config/swagger.config';
@@ -34,12 +35,16 @@ export function configureApplication(app: NestExpressApplication): void {
   app.use(
     helmet({
       contentSecurityPolicy: isProduction ? undefined : false,
-      crossOriginResourcePolicy: { policy: 'same-site' },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );
   app.use(cookieParser());
   app.useBodyParser('json', { limit: '2mb' });
   app.useBodyParser('urlencoded', { limit: '1mb', extended: true });
+
+  app.useStaticAssets(join(process.cwd(), 'uploads'), {
+    prefix: '/uploads/',
+  });
 
   const origins = (config.get<string>(APP_CONFIG_KEYS.corsOrigins) ?? '')
     .split(',')

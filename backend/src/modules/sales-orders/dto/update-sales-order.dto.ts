@@ -44,6 +44,3 @@ export class UpdateSalesOrderDto {
   @Type(() => CreateSalesOrderItemDto)
   items?: CreateSalesOrderItemDto[];
 }
-
-
-

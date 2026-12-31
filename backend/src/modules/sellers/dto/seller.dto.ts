@@ -51,6 +51,16 @@ export class CreateSellerDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description:
+      'Cuenta QR de Banca Móvil asignada por defecto a este vendedor para cobrar por QR.',
+  })
+  @IsOptional()
+  @IsUUID()
+  qrAccountId?: string | null;
 }
 
 export class UpdateSellerDto {
@@ -66,6 +76,16 @@ export class UpdateSellerDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    nullable: true,
+    description:
+      'Cuenta QR de Banca Móvil asignada por defecto a este vendedor. Null = sin QR asignado (el vendedor elige al cobrar).',
+  })
+  @IsOptional()
+  @IsUUID()
+  qrAccountId?: string | null;
 }
 
 export class UpdateSellerBranchesDto {

@@ -19,6 +19,7 @@ interface PermissionDefinition {
 const ACTION_LABELS: Record<string, string> = {
   create: 'crear',
   read: 'consultar',
+  write: 'registrar',
   update: 'editar',
   delete: 'eliminar',
   approve: 'aprobar',
@@ -46,6 +47,8 @@ const DEFINITIONS: PermissionDefinition[] = [
   { module: 'capital', resource: 'type', actions: ['read', 'create', 'update'] },
   { module: 'employees', resource: 'employee', actions: ['read', 'create', 'update', 'delete'] },
   { module: 'sellers', resource: 'seller', actions: ['read', 'create', 'update', 'delete'] },
+  { module: 'sellers', resource: 'attendance', actions: ['read', 'write'] },
+  { module: 'sellers', resource: 'payouts', actions: ['read', 'create'] },
   { module: 'customers', resource: 'customer', actions: ['read', 'create', 'update', 'delete'] },
   { module: 'suppliers', resource: 'supplier', actions: ['read', 'create', 'update', 'delete'] },
   { module: 'products', resource: 'product', actions: ['read', 'create', 'update', 'delete', 'authorize', 'view_financial', 'print'] },
@@ -139,6 +142,9 @@ const ROLE_DEFINITIONS: Array<{
         ...READ_CODES,
         ...EXPORT_CODES,
         ...codesMatching('.approve', '.reject', '.authorize', '.cancel', '.view_financial'),
+        // Asistencia (manual y por QR) y liquidación de sueldo a vendedores.
+        'sellers.attendance.write',
+        'sellers.payouts.create',
       ]),
     ),
   },
@@ -149,7 +155,7 @@ const ROLE_DEFINITIONS: Array<{
     permissions: Array.from(
       new Set([
         ...READ_CODES,
-        ...codesMatching('.create', '.update', '.approve', '.print'),
+        ...codesMatching('.create', '.update', '.approve', '.print', '.write'),
       ]),
     ),
   },

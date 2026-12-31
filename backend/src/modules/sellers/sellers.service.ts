@@ -62,6 +62,16 @@ const sellerInclude = {
       },
     },
   },
+  assignedQrAccount: {
+    select: {
+      id: true,
+      code: true,
+      label: true,
+      holderName: true,
+      bankName: true,
+      isActive: true,
+    },
+  },
 } satisfies Prisma.SellerInclude;
 
 type SellerRow = Prisma.SellerGetPayload<{
@@ -80,6 +90,7 @@ export interface CreateSellerInTransactionInput {
   employeeId?: string | null;
   branchIds?: string[];
   isActive?: boolean;
+  assignedQrAccountId?: string | null;
 }
 
 @Injectable()
@@ -376,12 +387,17 @@ export class SellersService {
       );
     }
 
+    if (dto.qrAccountId) {
+      await this.assertQrAccountAssignable(dto.qrAccountId);
+    }
+
     const row = await this.prisma.$transaction((transaction) =>
       this.createInTransaction(transaction, {
         userId: dto.userId,
         employeeId: dto.employeeId,
         branchIds,
         isActive: dto.isActive,
+        assignedQrAccountId: dto.qrAccountId ?? null,
       }),
     );
 
@@ -468,6 +484,7 @@ export class SellersService {
         code,
         userId: input.userId,
         employeeId: input.employeeId || null,
+        assignedQrAccountId: input.assignedQrAccountId || null,
         isActive: input.isActive ?? true,
         branches: {
           create: branchIds.map((branchId) => ({
@@ -600,6 +617,10 @@ private async generateSellerCode(
       );
     }
 
+    if (dto.qrAccountId) {
+      await this.assertQrAccountAssignable(dto.qrAccountId);
+    }
+
     const row = await this.prisma.$transaction(async (transaction) => {
       const updated = await transaction.seller.update({
         where: {
@@ -615,6 +636,11 @@ private async generateSellerCode(
             ? {}
             : {
                 isActive: dto.isActive,
+              }),
+          ...(dto.qrAccountId === undefined
+            ? {}
+            : {
+                assignedQrAccountId: dto.qrAccountId || null,
               }),
         },
         include: sellerInclude,
@@ -879,6 +905,25 @@ private async generateSellerCode(
     }
   }
 
+  private async assertQrAccountAssignable(qrAccountId: string) {
+    const account = await this.prisma.paymentQrAccount.findUnique({
+      where: { id: qrAccountId },
+      select: { id: true, code: true, isActive: true },
+    });
+    if (!account) {
+      throw new BusinessRuleError(
+        'QR_ACCOUNT_NOT_FOUND',
+        'La cuenta QR asignada al vendedor no existe.',
+      );
+    }
+    if (!account.isActive) {
+      throw new BusinessRuleError(
+        'QR_ACCOUNT_INACTIVE',
+        `La cuenta QR ${account.code} está inactiva y no puede asignarse a un vendedor.`,
+      );
+    }
+  }
+
   private toView(row: SellerRow) {
     return {
       id: row.id,
@@ -887,6 +932,10 @@ private async generateSellerCode(
       user: row.user,
       employee: row.employee,
       branches: row.branches.map((item) => item.branch),
+      assignedQrAccountId: row.assignedQrAccountId,
+      assignedQrAccount: row.assignedQrAccount,
+      monthlySalary: row.monthlySalary,
+      targetWorkingDays: row.targetWorkingDays,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };

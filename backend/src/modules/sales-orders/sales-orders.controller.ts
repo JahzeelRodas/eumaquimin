@@ -76,6 +76,18 @@ export class SalesOrdersController {
     return this.salesOrdersService.getContext(req.user);
   }
 
+  @Get('payment-methods-summary')
+  @RequirePermissions('sales.sale.read')
+  @ApiOperation({
+    summary: 'Obtiene el resumen de cobros por método de pago y desglose por cuenta QR.',
+  })
+  getPaymentMethodsSummary(
+    @Req() req: AuthenticatedRequest,
+    @Query() query: SalesOrderQueryDto,
+  ) {
+    return this.salesOrdersService.getPaymentMethodsSummary(req.user, query);
+  }
+
   @Get('receivables')
   @RequirePermissions('sales.sale.read')
   @ApiOperation({

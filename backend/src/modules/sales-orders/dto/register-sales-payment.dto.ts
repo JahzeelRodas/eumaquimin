@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsIn, IsNumber, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import { IsIn, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min } from 'class-validator';
 import { SALES_PAYMENT_METHODS, type SalesPaymentMethod } from './confirm-sales-order.dto';
 
 const emptyToUndefined = ({ value }: { value: unknown }): unknown => {
@@ -36,6 +36,15 @@ export class RegisterSalesPaymentDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   amountReceived?: number;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'Cuenta QR de Banca Móvil destino del pago (solo cuando paymentMethod es QR). Si se omite, se usa la cuenta QR asignada al vendedor de la venta.',
+  })
+  @IsOptional()
+  @IsUUID()
+  qrAccountId?: string;
 
   @ApiPropertyOptional({
     example: 'QR-88412',

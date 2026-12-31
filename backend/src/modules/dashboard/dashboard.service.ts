@@ -3,9 +3,9 @@ import {
   CustomerType,
   OrderStatus,
   PartyStatus,
+  PaymentMethod,
   Prisma,
   ProductStatus,
-  type PaymentMethod,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user';
@@ -101,6 +101,10 @@ export class DashboardService {
       totalVariants,
       ordersInRange,
       paymentsByMethod,
+      paymentsByQrAccountPeriod,
+      paymentsByQrAccountToday,
+      paymentsByQrAccountAllTime,
+      qrAccountsAll,
       ordersByStatus,
       sellersByRevenue,
       customersByRevenue,
@@ -153,6 +157,45 @@ export class DashboardService {
         where: { salesOrder: confirmedWhere },
         _sum: { amount: true },
         _count: { _all: true },
+      }),
+      // Saldos esperados por cuenta QR de Banca Móvil: cuánto debe haber
+      // en cada cuenta = suma de pagos QR registrados contra esa cuenta.
+      this.prisma.salesOrderPayment.groupBy({
+        by: ['qrAccountId'],
+        where: { paymentMethod: PaymentMethod.QR, salesOrder: confirmedWhere },
+        _sum: { amount: true },
+        _count: { _all: true },
+      }),
+      this.prisma.salesOrderPayment.groupBy({
+        by: ['qrAccountId'],
+        where: {
+          paymentMethod: PaymentMethod.QR,
+          createdAt: { gte: todayStart, lte: now },
+          salesOrder: { ...scopeWhere, status: OrderStatus.CONFIRMED },
+        },
+        _sum: { amount: true },
+        _count: { _all: true },
+      }),
+      this.prisma.salesOrderPayment.groupBy({
+        by: ['qrAccountId'],
+        where: {
+          paymentMethod: PaymentMethod.QR,
+          salesOrder: { ...scopeWhere, status: OrderStatus.CONFIRMED },
+        },
+        _sum: { amount: true },
+        _count: { _all: true },
+      }),
+      this.prisma.paymentQrAccount.findMany({
+        select: {
+          id: true,
+          code: true,
+          label: true,
+          holderName: true,
+          bankName: true,
+          accountNumber: true,
+          isActive: true,
+        },
+        orderBy: [{ sortOrder: 'asc' }, { code: 'asc' }],
       }),
       this.prisma.salesOrder.groupBy({
         by: ['status'],
@@ -281,6 +324,25 @@ export class DashboardService {
     const totalPaid = toNumber(rangeAggregate._sum.paidAmount);
     const pendingBalance = toNumber(rangeAggregate._sum.balanceDue);
 
+    const qrTotals = (
+      rows: Array<{ qrAccountId: string | null; _sum: { amount: Prisma.Decimal | null }; _count: { _all: number } }>,
+    ) => {
+      const byAccount = new Map<string, { total: number; count: number }>();
+      let unassigned = { total: 0, count: 0 };
+      for (const row of rows) {
+        const entry = {
+          total: round2(toNumber(row._sum.amount)),
+          count: row._count._all,
+        };
+        if (row.qrAccountId) byAccount.set(row.qrAccountId, entry);
+        else unassigned = entry;
+      }
+      return { byAccount, unassigned };
+    };
+    const qrPeriod = qrTotals(paymentsByQrAccountPeriod);
+    const qrToday = qrTotals(paymentsByQrAccountToday);
+    const qrAllTime = qrTotals(paymentsByQrAccountAllTime);
+
     return {
       generatedAt: now.toISOString(),
       range: {
@@ -311,6 +373,31 @@ export class DashboardService {
           count: row._count._all,
         }))
         .sort((a, b) => b.total - a.total),
+      qrAccounts: {
+        accounts: qrAccountsAll.map((account) => ({
+          id: account.id,
+          code: account.code,
+          label: account.label,
+          holderName: account.holderName,
+          bankName: account.bankName,
+          accountNumber: account.accountNumber,
+          isActive: account.isActive,
+          totalPeriod: qrPeriod.byAccount.get(account.id)?.total ?? 0,
+          countPeriod: qrPeriod.byAccount.get(account.id)?.count ?? 0,
+          totalToday: qrToday.byAccount.get(account.id)?.total ?? 0,
+          countToday: qrToday.byAccount.get(account.id)?.count ?? 0,
+          totalAllTime: qrAllTime.byAccount.get(account.id)?.total ?? 0,
+          countAllTime: qrAllTime.byAccount.get(account.id)?.count ?? 0,
+        })),
+        unassigned: {
+          totalPeriod: qrPeriod.unassigned.total,
+          countPeriod: qrPeriod.unassigned.count,
+          totalToday: qrToday.unassigned.total,
+          countToday: qrToday.unassigned.count,
+          totalAllTime: qrAllTime.unassigned.total,
+          countAllTime: qrAllTime.unassigned.count,
+        },
+      },
       salesByStatus: (['CONFIRMED', 'DRAFT', 'CANCELLED'] as OrderStatus[]).map((status) => {
         const row = ordersByStatus.find((item) => item.status === status);
         return {

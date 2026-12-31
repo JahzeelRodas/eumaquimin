@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsIn, IsNumber, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import { IsIn, IsNumber, IsOptional, IsString, IsUUID, MaxLength, Min } from 'class-validator';
 
 export const SALES_PAYMENT_METHODS = ['CASH', 'QR'] as const;
 export type SalesPaymentMethod = (typeof SALES_PAYMENT_METHODS)[number];
@@ -42,6 +42,15 @@ export class ConfirmSalesOrderDto {
   @IsString()
   @MaxLength(120)
   paymentReference?: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description:
+      'Cuenta QR de Banca Móvil destino del pago (solo cuando paymentMethod es QR). Si se omite, se usa la cuenta QR asignada al vendedor.',
+  })
+  @IsOptional()
+  @IsUUID()
+  qrAccountId?: string;
 
   @ApiPropertyOptional({ maxLength: 1000 })
   @IsOptional()

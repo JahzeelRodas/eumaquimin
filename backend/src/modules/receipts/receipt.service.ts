@@ -67,6 +67,12 @@ export interface ReceiptOrderData {
     reference?: string | null;
     notes?: string | null;
     createdAt: Date | string;
+    qrAccount?: {
+      code: string;
+      label: string;
+      holderName: string;
+      bankName?: string | null;
+    } | null;
   }>;
 }
 
@@ -216,6 +222,11 @@ export class ReceiptService implements OnModuleDestroy {
         },
         payments: {
           orderBy: { createdAt: 'asc' },
+          include: {
+            qrAccount: {
+              select: { code: true, label: true, holderName: true, bankName: true },
+            },
+          },
         },
       },
     });
@@ -330,6 +341,10 @@ export class ReceiptService implements OnModuleDestroy {
               .map((pay) => {
                 const methodLabel = pay.paymentMethod === 'CASH' ? 'Efectivo' : 'QR';
                 const refPart = pay.reference ? ` · Ref: ${escapeHtml(pay.reference)}` : '';
+                const qrPart =
+                  pay.paymentMethod === 'QR' && pay.qrAccount
+                    ? `<div class="muted">QR destino: ${escapeHtml(pay.qrAccount.label)} (${escapeHtml(pay.qrAccount.code)}) · ${escapeHtml(pay.qrAccount.holderName)}${pay.qrAccount.bankName ? ` · ${escapeHtml(pay.qrAccount.bankName)}` : ''}</div>`
+                    : '';
                 const changeVal = toNum(pay.changeReturned);
                 const changeHtml =
                   pay.paymentMethod === 'CASH' && changeVal > 0
@@ -339,6 +354,7 @@ export class ReceiptService implements OnModuleDestroy {
                   <div class="payment-row">
                     <div>
                       <div class="bold">${escapeHtml(methodLabel)}${refPart}</div>
+                      ${qrPart}
                       ${pay.notes ? `<div class="muted">${escapeHtml(pay.notes)}</div>` : ''}
                       <div class="muted">${escapeHtml(formatDate(pay.createdAt))}</div>
                     </div>
