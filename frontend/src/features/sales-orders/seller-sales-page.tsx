@@ -81,6 +81,85 @@ const CURRENT_ADMIN_SELLER_VALUE = '__CURRENT_ADMIN__';
 
 type PaymentMethod = 'CASH' | 'QR';
 
+interface PaymentQrAccountOption {
+  id: string;
+  code?: string | null;
+  name?: string | null;
+  label?: string | null;
+  bankName?: string | null;
+  bank?: string | null;
+  accountHolder?: string | null;
+  holderName?: string | null;
+  accountNumber?: string | null;
+  currency?: string | null;
+  qrImageUrl?: string | null;
+  imageUrl?: string | null;
+  qrUrl?: string | null;
+  isActive?: boolean;
+  active?: boolean;
+}
+
+function getQrLabel(acc: PaymentQrAccountOption): string {
+  const base = (acc.name || acc.label || acc.code || 'Cuenta QR').trim();
+  const bank = (acc.bankName || acc.bank || '').trim();
+  return bank ? `${base} (${bank})` : base;
+}
+
+function getQrImageSrc(acc: PaymentQrAccountOption): string {
+  return (acc.qrImageUrl || acc.imageUrl || acc.qrUrl || '').trim();
+}
+
+function getQrIsActive(acc: PaymentQrAccountOption): boolean {
+  if (typeof acc.isActive === 'boolean') return acc.isActive;
+  if (typeof acc.active === 'boolean') return acc.active;
+  return true;
+}
+
+function resolveQrImageUrl(url?: string | null): string {
+  const clean = (url || '').trim();
+  if (!clean) return '';
+  if (
+    clean.startsWith('http://') ||
+    clean.startsWith('https://') ||
+    clean.startsWith('data:') ||
+    clean.startsWith('blob:')
+  ) {
+    return clean;
+  }
+
+  const normalizedPath = clean.startsWith('/') ? clean : `/${clean}`;
+  const rawApiUrl = (process.env.NEXT_PUBLIC_API_URL || '').trim();
+
+  if (rawApiUrl) {
+    const origin = rawApiUrl
+      .replace(/\/api\/v1\/?$/, '')
+      .replace(/\/api\/?$/, '')
+      .replace(/\/+$/, '');
+    if (origin) return `${origin}${normalizedPath}`;
+  }
+
+  return `http://localhost:3001${normalizedPath}`;
+}
+
+function resolveQrFallbackUrl(url?: string | null): string {
+  const clean = (url || '').trim();
+  if (!clean) return '';
+  if (clean.startsWith('http://') || clean.startsWith('https://')) {
+    return clean.replace('/uploads/', '/api/v1/uploads/');
+  }
+  const normalizedPath = clean.startsWith('/') ? clean : `/${clean}`;
+  const rawApiUrl = (process.env.NEXT_PUBLIC_API_URL || '').trim();
+  if (rawApiUrl) {
+    const base = rawApiUrl.replace(/\/+$/, '');
+    if (base.endsWith('/api/v1') && normalizedPath.startsWith('/uploads/')) {
+      return `${base}${normalizedPath}`;
+    }
+    const origin = base.replace(/\/api\/v1\/?$/, '').replace(/\/api\/?$/, '');
+    if (origin) return `${origin}/api/v1${normalizedPath}`;
+  }
+  return `http://localhost:3001/api/v1${normalizedPath}`;
+}
+
 interface CurrentSessionUser {
   id: string;
   firstName?: string | null;
@@ -555,15 +634,54 @@ export function SellerSalesPage({
   const [amountReceivedInput, setAmountReceivedInput] = useState('');
   const [paymentReference, setPaymentReference] = useState('');
 
-  const openConfirmModal = useCallback((order: SellerSaleOrderItem) => {
-    const totalNum = Number(order.total) || 0;
-    const formattedTotal = totalNum > 0 ? totalNum.toFixed(2) : '';
-    setConfirmTarget(order);
-    setPaymentMethod('CASH');
-    setAmountToPayInput(formattedTotal);
-    setAmountReceivedInput(formattedTotal);
-    setPaymentReference('');
+  const [qrAccounts, setQrAccounts] = useState<PaymentQrAccountOption[]>([]);
+  const [isLoadingQrAccounts, setIsLoadingQrAccounts] = useState(false);
+  const [selectedQrAccountId, setSelectedQrAccountId] = useState('');
+  const [qrImgStage, setQrImgStage] = useState<'primary' | 'fallback' | 'broken'>('primary');
+
+  const loadQrAccounts = useCallback(async () => {
+    setIsLoadingQrAccounts(true);
+    try {
+      const raw = await apiFetch<
+        PaymentQrAccountOption[] | { data?: PaymentQrAccountOption[] }
+      >('/payment-qr-accounts');
+      const list = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
+      const activeList = list.filter(getQrIsActive);
+      setQrAccounts(activeList);
+      setSelectedQrAccountId((prev) => {
+        if (prev && activeList.some((acc) => acc.id === prev)) return prev;
+        return activeList[0]?.id ?? '';
+      });
+    } catch {
+      setQrAccounts([]);
+    } finally {
+      setIsLoadingQrAccounts(false);
+    }
   }, []);
+
+  const selectedQrAccount = useMemo(
+    () => qrAccounts.find((acc) => acc.id === selectedQrAccountId) ?? null,
+    [qrAccounts, selectedQrAccountId],
+  );
+
+  useEffect(() => {
+    setQrImgStage('primary');
+  }, [selectedQrAccountId, selectedQrAccount?.qrImageUrl]);
+
+  const openConfirmModal = useCallback(
+    (order: SellerSaleOrderItem) => {
+      const totalNum = Number(order.total) || 0;
+      const formattedTotal = totalNum > 0 ? totalNum.toFixed(2) : '';
+      setConfirmTarget(order);
+      setPaymentMethod('CASH');
+      setAmountToPayInput(formattedTotal);
+      setAmountReceivedInput(formattedTotal);
+      setPaymentReference('');
+      setQrImgStage('primary');
+      void loadQrAccounts();
+    },
+    [loadQrAccounts],
+  );
 
   const closeConfirmModal = useCallback(() => {
     setConfirmTarget(null);
@@ -571,6 +689,7 @@ export function SellerSalesPage({
     setAmountToPayInput('');
     setAmountReceivedInput('');
     setPaymentReference('');
+    setQrImgStage('primary');
   }, []);
 
   const confirmCalc = useMemo(() => {
@@ -647,9 +766,7 @@ export function SellerSalesPage({
           setCurrentUser(resolved);
         }
       })
-      .catch(() => {
-        // Si /auth/me no está disponible, se continúa con los datos del contexto
-      });
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -856,10 +973,7 @@ export function SellerSalesPage({
   const totals = useMemo(() => {
     const subtotal = cart.reduce((sum, item) => {
       const gross = lineSubtotal(item);
-      const discount = clampDiscountAmount(
-        Number(item.discountAmount),
-        gross,
-      );
+      const discount = clampDiscountAmount(Number(item.discountAmount), gross);
       return sum + Math.max(0, gross - discount);
     }, 0);
     const totalUnits = cart.reduce(
@@ -1045,7 +1159,7 @@ export function SellerSalesPage({
         if (item.variantId !== variantId) return item;
         if (quantity < 1) return item;
         if (quantity > item.available) {
-          toast.error(`Solo hay ${item.available} unidade disponibles.`);
+          toast.error(`Solo hay ${item.available} unidades disponibles.`);
           return item;
         }
         return { ...item, quantity };
@@ -1160,6 +1274,9 @@ export function SellerSalesPage({
             amount: confirmCalc.validApplied,
             amountReceived:
               paymentMethod === 'CASH' ? confirmCalc.validReceived : confirmCalc.validApplied,
+            ...(paymentMethod === 'QR' && selectedQrAccountId
+              ? { qrAccountId: selectedQrAccountId }
+              : {}),
             ...(paymentReference.trim()
               ? { paymentReference: paymentReference.trim() }
               : {}),
@@ -1367,6 +1484,20 @@ export function SellerSalesPage({
     );
   }
 
+  const rawQrUrl = selectedQrAccount ? getQrImageSrc(selectedQrAccount) : '';
+  const qrImageUrl =
+    qrImgStage === 'primary'
+      ? resolveQrImageUrl(rawQrUrl)
+      : qrImgStage === 'fallback'
+        ? resolveQrFallbackUrl(rawQrUrl)
+        : '';
+  const qrHolder = selectedQrAccount
+    ? (selectedQrAccount.accountHolder || selectedQrAccount.holderName || '').trim()
+    : '';
+  const qrBank = selectedQrAccount
+    ? (selectedQrAccount.bankName || selectedQrAccount.bank || '').trim()
+    : '';
+
   return (
     <div className="space-y-6 pb-24 xl:pb-8">
       <PageHeader
@@ -1494,7 +1625,6 @@ export function SellerSalesPage({
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_24rem] 2xl:grid-cols-[minmax(0,1fr)_26rem]">
         <div className="space-y-4">
-          {/* Sector de búsqueda marcado en azul con título "Buscar Producto" */}
           <div className="space-y-2 rounded-xl border-2 border-blue-500 bg-blue-50/80 p-3.5 shadow-xs dark:border-blue-500/70 dark:bg-blue-950/35 sm:p-4">
             <div className="flex items-center justify-between gap-2">
               <Label
@@ -1767,7 +1897,11 @@ export function SellerSalesPage({
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <Label htmlFor={isCreatingCustomer ? 'new-customer-legal-name' : 'sale-customer'}>
+                  <Label
+                    htmlFor={
+                      isCreatingCustomer ? 'new-customer-legal-name' : 'sale-customer'
+                    }
+                  >
                     {isCreatingCustomer ? 'Nuevo cliente' : 'Cliente (opcional)'}
                   </Label>
                   <Button
@@ -2329,7 +2463,7 @@ export function SellerSalesPage({
         open={confirmTarget !== null}
         onOpenChange={(open) => !open && closeConfirmModal()}
       >
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-h-[92vh] max-w-md overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Cobrar y confirmar venta</DialogTitle>
             <DialogDescription>
@@ -2378,7 +2512,12 @@ export function SellerSalesPage({
                     type="button"
                     variant={paymentMethod === 'QR' ? 'default' : 'outline'}
                     className="h-10 justify-center gap-2"
-                    onClick={() => setPaymentMethod('QR')}
+                    onClick={() => {
+                      setPaymentMethod('QR');
+                      if (qrAccounts.length === 0 && !isLoadingQrAccounts) {
+                        void loadQrAccounts();
+                      }
+                    }}
                   >
                     <QrCode className="size-4" aria-hidden />
                     QR
@@ -2386,41 +2525,37 @@ export function SellerSalesPage({
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="seller-amount-to-pay">Monto a cobrar</Label>
-                    <button
-                      type="button"
-                      className="text-[11px] font-medium text-primary hover:underline"
-                      onClick={() => {
-                        const full = confirmCalc.orderTotal.toFixed(2);
-                        setAmountToPayInput(full);
-                        if (paymentMethod === 'CASH') {
+              {paymentMethod === 'CASH' ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="seller-amount-to-pay">Monto a cobrar</Label>
+                      <button
+                        type="button"
+                        className="text-[11px] font-medium text-primary hover:underline"
+                        onClick={() => {
+                          const full = confirmCalc.orderTotal.toFixed(2);
+                          setAmountToPayInput(full);
                           setAmountReceivedInput(full);
-                        }
-                      }}
-                    >
-                      Total
-                    </button>
-                  </div>
-                  <Input
-                    id="seller-amount-to-pay"
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    max={confirmCalc.orderTotal}
-                    value={amountToPayInput}
-                    onChange={(event) => {
-                      setAmountToPayInput(event.target.value);
-                      if (paymentMethod === 'CASH') {
+                        }}
+                      >
+                        Total
+                      </button>
+                    </div>
+                    <Input
+                      id="seller-amount-to-pay"
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      max={confirmCalc.orderTotal}
+                      value={amountToPayInput}
+                      onChange={(event) => {
+                        setAmountToPayInput(event.target.value);
                         setAmountReceivedInput(event.target.value);
-                      }
-                    }}
-                  />
-                </div>
+                      }}
+                    />
+                  </div>
 
-                {paymentMethod === 'CASH' ? (
                   <div className="space-y-1.5">
                     <Label htmlFor="seller-payment-received">Efectivo recibido</Label>
                     <Input
@@ -2432,18 +2567,118 @@ export function SellerSalesPage({
                       onChange={(event) => setAmountReceivedInput(event.target.value)}
                     />
                   </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    <Label htmlFor="seller-payment-ref">Referencia QR (opcional)</Label>
-                    <Input
-                      id="seller-payment-ref"
-                      value={paymentReference}
-                      onChange={(event) => setPaymentReference(event.target.value)}
-                      placeholder="Ej. QR-1024"
-                    />
+                </div>
+              ) : (
+                <div className="space-y-3.5">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label htmlFor="seller-qr-amount-to-pay">Monto a cobrar</Label>
+                        <button
+                          type="button"
+                          className="text-[11px] font-medium text-primary hover:underline"
+                          onClick={() =>
+                            setAmountToPayInput(confirmCalc.orderTotal.toFixed(2))
+                          }
+                        >
+                          Total
+                        </button>
+                      </div>
+                      <Input
+                        id="seller-qr-amount-to-pay"
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        max={confirmCalc.orderTotal}
+                        value={amountToPayInput}
+                        onChange={(event) => setAmountToPayInput(event.target.value)}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="seller-payment-ref">Referencia QR (opcional)</Label>
+                      <Input
+                        id="seller-payment-ref"
+                        value={paymentReference}
+                        onChange={(event) => setPaymentReference(event.target.value)}
+                        placeholder="Ej. QR-1024"
+                      />
+                    </div>
                   </div>
-                )}
-              </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="seller-qr-account-select">Cuenta QR</Label>
+                    {isLoadingQrAccounts ? (
+                      <div className="h-10 animate-pulse rounded-md border border-border bg-muted/40" />
+                    ) : qrAccounts.length > 0 ? (
+                      <select
+                        id="seller-qr-account-select"
+                        value={selectedQrAccountId}
+                        onChange={(event) => setSelectedQrAccountId(event.target.value)}
+                        className="h-10 w-full rounded-md border border-input bg-card px-3 text-sm text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {qrAccounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {getQrLabel(acc)}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <p className="rounded-lg border border-amber-300/70 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-200">
+                        No hay cuentas QR activas configuradas. Cárguelas en la gestión de
+                        Cuentas QR.
+                      </p>
+                    )}
+                  </div>
+
+                  {selectedQrAccount ? (
+                    <div className="flex flex-col items-center rounded-xl border border-border bg-muted/25 p-4 text-center">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        Escanear para cobrar {formatCurrency(confirmCalc.validApplied)}
+                      </p>
+
+                      {qrImageUrl && qrImgStage !== 'broken' ? (
+                        <img
+                          key={`${selectedQrAccount.id}-${qrImgStage}`}
+                          src={qrImageUrl}
+                          alt={`QR ${getQrLabel(selectedQrAccount)}`}
+                          onError={() =>
+                            setQrImgStage((prev) =>
+                              prev === 'primary' ? 'fallback' : 'broken',
+                            )
+                          }
+                          className="mt-2.5 h-44 w-44 rounded-xl border border-border bg-white object-contain p-2 shadow-2xs"
+                        />
+                      ) : (
+                        <div className="mt-2.5 flex h-44 w-44 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-background text-muted-foreground">
+                          <QrCode className="size-9" aria-hidden />
+                          <span className="mt-1.5 px-2 text-xs">
+                            {rawQrUrl
+                              ? 'No se pudo cargar la imagen del QR'
+                              : 'Esta cuenta QR no tiene imagen cargada'}
+                          </span>
+                        </div>
+                      )}
+
+                      <p className="mt-2.5 text-sm font-semibold text-foreground">
+                        {getQrLabel(selectedQrAccount)}
+                      </p>
+                      {(qrHolder || qrBank || selectedQrAccount.accountNumber) && (
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          {[
+                            qrHolder && `Titular: ${qrHolder}`,
+                            qrBank,
+                            selectedQrAccount.accountNumber &&
+                              `Cta: ${selectedQrAccount.accountNumber}`,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              )}
 
               <div className="space-y-1.5 rounded-xl border border-border bg-muted/20 p-3 text-sm">
                 <div className="flex items-center justify-between">
@@ -2495,19 +2730,18 @@ export function SellerSalesPage({
         </DialogContent>
       </Dialog>
 
-<EditSaleDialog
-  order={editOrderTarget}
-  onClose={() => setEditOrderTarget(null)}
-  onSaved={async () => {
-    setEditOrderTarget(null);
-    await Promise.all([
-      loadContext(),
-      loadProducts(),
-      loadSales(salesPage),
-    ]);
-  }}
-/>
-
+      <EditSaleDialog
+        order={editOrderTarget}
+        onClose={() => setEditOrderTarget(null)}
+        onSaved={async () => {
+          setEditOrderTarget(null);
+          await Promise.all([
+            loadContext(),
+            loadProducts(),
+            loadSales(salesPage),
+          ]);
+        }}
+      />
 
       <RegisterPaymentDialog
         order={paymentOrderTarget}

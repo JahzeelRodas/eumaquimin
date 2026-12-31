@@ -13,15 +13,48 @@ export interface SalesOrderSellerUser {
   email: string;
 }
 
+export interface PaymentQrAccount {
+  id: string;
+  code: string;
+  label: string;
+  holderName: string;
+  bankName?: string | null;
+  accountNumber?: string | null;
+  phone?: string | null;
+  qrImageUrl?: string | null;
+  qrPayload?: string | null;
+  isActive: boolean;
+  sortOrder?: number;
+  totalAmount?: number;
+  paymentsCount?: number;
+  assignedSellersCount?: number;
+}
+
 export interface SalesOrderSeller {
   id: string;
   code: string;
   isActive?: boolean;
+  assignedQrAccountId?: string | null;
+  assignedQrAccount?: PaymentQrAccount | null;
   user: SalesOrderSellerUser;
   branches?: Array<{
     branchId: string;
     branch: SalesOrderBranch;
   }>;
+}
+
+export interface SalesOrderPaymentRecord {
+  id: string;
+  paymentMethod: 'CASH' | 'QR';
+  amount: string | number;
+  amountReceived?: string | number;
+  changeReturned?: string | number;
+  reference?: string | null;
+  notes?: string | null;
+  createdAt: string;
+  qrAccountId?: string | null;
+  qrAccount?: Pick<PaymentQrAccount, 'id' | 'code' | 'label' | 'holderName' | 'bankName'> | null;
+  receivedBy?: { id: string; firstName: string; lastName: string } | null;
 }
 
 export interface SalesOrderCustomer {
@@ -103,7 +136,10 @@ export interface SalesOrderContext {
     id: string;
     code: string;
     branches: SalesOrderBranch[];
+    assignedQrAccountId?: string | null;
+    assignedQrAccount?: PaymentQrAccount | null;
   } | null;
+  qrAccounts?: PaymentQrAccount[];
   warehouses: Array<{
     id: string;
     code: string;

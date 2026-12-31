@@ -2,6 +2,7 @@ import {
   KeyRound,
   LayoutDashboard,
   MonitorSmartphone,
+  QrCode,
   ScrollText,
   UserRound,
   Building2,
@@ -16,6 +17,7 @@ import {
   ShoppingCart,
   Tags,
   Wallet,
+  IdCard,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -128,6 +130,13 @@ export const NAVIGATION_GROUPS: NavigationGroup[] = [
         description: 'Registro y confirmación de ventas',
       },
       {
+        href: '/dashboard/qr',
+        label: 'Cuentas QR',
+        icon: QrCode,
+        permission: 'sales.sale.pay',
+        description: 'Gestión de cuentas y códigos QR para cobros',
+      },
+      {
         href: '/dashboard/sellers',
         label: 'Vendedores',
         icon: UserRound,
@@ -138,8 +147,15 @@ export const NAVIGATION_GROUPS: NavigationGroup[] = [
         href: '/dashboard/payouts',
         label: 'Pago a vendedores',
         icon: Wallet,
-        permission: 'sales.sale.authorize',
-        description: 'Liquidación de comisiones por jornada, semana o mes',
+        permission: 'sellers.payouts.read',
+        description: 'Sueldo fijo mensual y asistencia de vendedores',
+      },
+      {
+        href: '/dashboard/asistencia',
+        label: 'Asistencia y credenciales',
+        icon: IdCard,
+        permission: 'sellers.attendance.read',
+        description: 'Credenciales QR, escaneo de asistencia y registro manual',
       },
     ],
   },
@@ -208,12 +224,14 @@ export const NAVIGATION_GROUPS: NavigationGroup[] = [
 
 export const BREADCRUMB_LABELS: Record<string, string> = {
   dashboard: 'Panel',
+  qr: 'Cuentas QR',
   auditoria: 'Auditoría',
   branches: 'Sucursales',
   warehouses: 'Almacenes',
   employees: 'Empleados',
   sellers: 'Vendedores',
   payouts: 'Pago a vendedores',
+  asistencia: 'Asistencia y credenciales',
   customers: 'Clientes',
   suppliers: 'Proveedores',
   partners: 'Socios',

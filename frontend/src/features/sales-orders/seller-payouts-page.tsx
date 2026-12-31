@@ -3,18 +3,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BadgeCheck,
+  CalendarCheck,
   CalendarDays,
+  CalendarOff,
   CheckCircle2,
   Clock,
   DollarSign,
   FileText,
   Filter,
   History,
-  Percent,
   Printer,
+  QrCode,
   RefreshCw,
   Search,
   UserCheck,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
@@ -23,12 +26,15 @@ import { ExportExcelButton } from '@/components/shared/export-excel-button';
 
 export type PayoutPeriodType = 'DAY' | 'WEEK' | 'MONTH';
 export type PaymentMethodType = 'CASH' | 'QR';
-export type SellerCommissionStatusType = 'PENDING' | 'PAID';
+export type AttendanceDayStatus = 'PRESENT' | 'ABSENT' | 'HALF_DAY' | 'JUSTIFIED';
 
 export interface SellerOption {
   id: string;
   code: string;
   isActive: boolean;
+  monthlySalary?: string | number | null;
+  baseMonthlySalary?: string | number | null;
+  salary?: string | number | null;
   user?: {
     id: string;
     firstName: string;
@@ -37,68 +43,42 @@ export interface SellerOption {
   };
 }
 
-export interface PayoutOrderItem {
-  id: string;
-  code: string;
-  confirmedAt: string | null;
-  orderDate: string;
-  total: string | number;
-  paidAmount: string | number;
-  balanceDue: string | number;
-  paymentStatus: string;
-  sellerCommissionStatus: SellerCommissionStatusType;
-  sellerCommissionPct?: string | number | null;
-  sellerCommissionAmount?: string | number | null;
-  sellerPaidAt?: string | null;
-  estimatedCommissionPct?: string;
-  estimatedCommissionAmount?: string;
-  customer?: {
-    id: string;
-    legalName: string;
-    tradeName?: string | null;
-    taxId?: string | null;
-  } | null;
-  warehouse?: {
-    id: string;
-    code: string;
-    name: string;
-  } | null;
-  sellerPayout?: {
-    id: string;
-    code: string;
-    createdAt: string;
-    commissionPct: string | number;
-  } | null;
+export interface AttendanceDayRecord {
+  date: string; // YYYY-MM-DD
+  dayLabel: string;
+  status: AttendanceDayStatus;
+  notes?: string | null;
+  workedWeight: number; // 1 = presente/justificado, 0.5 = medio día, 0 = falta
 }
 
-export interface PayoutPreviewResponse {
-  seller: SellerOption;
-  periodType: PayoutPeriodType;
-  periodStart: string;
-  periodEnd: string;
-  commissionPct: number;
-  summary: {
-    pendingCount: number;
-    pendingSalesTotal: string;
-    estimatedCommissionTotal: string;
-    paidCount: number;
-    paidSalesTotal: string;
-    alreadyPaidCommissionTotal: string;
-  };
-  pendingOrders: PayoutOrderItem[];
-  paidOrders: PayoutOrderItem[];
+export interface SellerAttendanceSummary {
+  sellerId: string;
+  month: string; // YYYY-MM
+  targetWorkingDays: number; // Por defecto 20 días trabajados al mes
+  daysWorked: number; // Días efectivos trabajados (incluye justificados si aplica)
+  daysAbsent: number; // Días de falta descontables
+  halfDays: number;
+  justifiedDays: number;
+  dailyRate: number; // Sueldo mensual / días objetivo (ej. 20)
+  deductionAmount: number; // Días faltados * tarifa diaria
+  netSalaryAmount: number; // Sueldo mensual - descuento (o días trabajados * tarifa diaria)
+  records: AttendanceDayRecord[];
 }
 
-export interface SellerPayoutRecord {
+export interface SellerSalaryPayoutRecord {
   id: string;
   code: string;
   sellerId: string;
   periodType: PayoutPeriodType;
   periodStart: string;
   periodEnd: string;
-  commissionPct: string | number;
-  salesTotal: string | number;
-  commissionAmount: string | number;
+  monthlySalary: string | number;
+  targetWorkingDays: number;
+  daysWorked: number;
+  daysAbsent: number;
+  dailyRate: string | number;
+  deductionAmount: string | number;
+  netSalaryAmount: string | number;
   paymentMethod: PaymentMethodType;
   reference?: string | null;
   notes?: string | null;
@@ -107,10 +87,6 @@ export interface SellerPayoutRecord {
   createdBy?: {
     firstName: string;
     lastName: string;
-  };
-  orders?: PayoutOrderItem[];
-  _count?: {
-    orders: number;
   };
 }
 
@@ -191,6 +167,17 @@ function formatMoney(value: string | number | null | undefined): string {
   });
 }
 
+function formatDays(value: string | number | null | undefined): string {
+  const num = Number(value ?? 0);
+  if (Number.isNaN(num)) return '0';
+  return Number.isInteger(num)
+    ? String(num)
+    : num.toLocaleString('es-BO', {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 2,
+      });
+}
+
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -219,12 +206,62 @@ function getSellerDisplayName(seller?: SellerOption): string {
   return fullName ? `${seller.code} · ${fullName}` : seller.code;
 }
 
+function getSellerBaseSalary(seller?: SellerOption): number {
+  if (!seller) return 0;
+  const raw = seller.monthlySalary ?? seller.baseMonthlySalary ?? seller.salary ?? 0;
+  const num = Number(raw);
+  return Number.isFinite(num) && num >= 0 ? num : 0;
+}
+
 function todayDateInputValue(): string {
   const now = new Date();
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+function monthFromAnchorDate(anchorDate: string): string {
+  if (/^\d{4}-\d{2}/.test(anchorDate)) {
+    return anchorDate.slice(0, 7);
+  }
+  return todayDateInputValue().slice(0, 7);
+}
+
+function buildCurrentDayRecord(
+  targetDate: string,
+  existingRecords?: AttendanceDayRecord[],
+): AttendanceDayRecord[] {
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(targetDate)
+    ? targetDate
+    : todayDateInputValue();
+  const saved = (existingRecords ?? []).find((rec) => rec.date === cleanDate);
+  if (saved) {
+    return [
+      {
+        ...saved,
+        workedWeight:
+          saved.status === 'ABSENT'
+            ? 0
+            : saved.status === 'HALF_DAY'
+              ? 0.5
+              : 1,
+      },
+    ];
+  }
+
+  const [yStr, mStr, dStr] = cleanDate.split('-');
+  const dt = new Date(Number(yStr), (Number(mStr) || 1) - 1, Number(dStr) || 1);
+  const weekday = dt.toLocaleDateString('es-BO', { weekday: 'long' });
+  return [
+    {
+      date: cleanDate,
+      dayLabel: `Hoy (${weekday})`,
+      status: 'PRESENT',
+      notes: '',
+      workedWeight: 1,
+    },
+  ];
 }
 
 export function SellerPayoutsPage({
@@ -238,16 +275,24 @@ export function SellerPayoutsPage({
   const [sellers, setSellers] = useState<SellerOption[]>([]);
   const [selectedSellerId, setSelectedSellerId] = useState<string>('');
   const [sellerSearch, setSellerSearch] = useState<string>('');
-  const [periodType, setPeriodType] = useState<PayoutPeriodType>('DAY');
+  const [periodType, setPeriodType] = useState<PayoutPeriodType>('MONTH');
   const [anchorDate, setAnchorDate] = useState<string>(todayDateInputValue());
-  const [commissionPct, setCommissionPct] = useState<string>('10');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | SellerCommissionStatusType>('ALL');
 
-  const [preview, setPreview] = useState<PayoutPreviewResponse | null>(null);
-  const [history, setHistory] = useState<SellerPayoutRecord[]>([]);
+  // Parámetros de sueldo fijo y control de asistencia (base 20 días trabajados al mes)
+  const [monthlySalaryInput, setMonthlySalaryInput] = useState<string>('3000');
+  const [targetWorkingDaysInput, setTargetWorkingDaysInput] = useState<string>('20');
+  const [manualAbsencesInput, setManualAbsencesInput] = useState<string>('0');
+  const [attendanceDays, setAttendanceDays] = useState<AttendanceDayRecord[]>(() =>
+    buildCurrentDayRecord(todayDateInputValue()),
+  );
+  const [attendanceMode, setAttendanceMode] = useState<'CALENDAR' | 'QUICK'>('CALENDAR');
+  const [attendanceFilter, setAttendanceFilter] = useState<'ALL' | AttendanceDayStatus>('ALL');
+
+  const [history, setHistory] = useState<SellerSalaryPayoutRecord[]>([]);
   const [loadingSellers, setLoadingSellers] = useState<boolean>(false);
-  const [loadingPreview, setLoadingPreview] = useState<boolean>(false);
+  const [loadingAttendance, setLoadingAttendance] = useState<boolean>(false);
   const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
+  const [savingAttendance, setSavingAttendance] = useState<boolean>(false);
   const [submittingPayout, setSubmittingPayout] = useState<boolean>(false);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -259,8 +304,13 @@ export function SellerPayoutsPage({
   const [reference, setReference] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
 
+  // Reporte de cálculo mensual: oculto hasta que el administrador lo solicite
+  const [showMonthlyReport, setShowMonthlyReport] = useState<boolean>(false);
+
   // Recibo de constancia para el vendedor
-  const [receiptPayout, setReceiptPayout] = useState<SellerPayoutRecord | null>(null);
+  const [receiptPayout, setReceiptPayout] = useState<SellerSalaryPayoutRecord | null>(null);
+
+  const selectedMonth = useMemo(() => monthFromAnchorDate(anchorDate), [anchorDate]);
 
   const authorizedRequest = useCallback(
     async <T,>(path: string, init?: RequestInit): Promise<T> => {
@@ -316,6 +366,10 @@ export function SellerPayoutsPage({
           list.find((s) => s.isActive) ?? list[0];
         if (firstActive) {
           setSelectedSellerId(firstActive.id);
+          const sellerSalary = getSellerBaseSalary(firstActive);
+          if (sellerSalary > 0) {
+            setMonthlySalaryInput(String(sellerSalary));
+          }
         }
       }
     } catch (err) {
@@ -327,31 +381,37 @@ export function SellerPayoutsPage({
     }
   }, [authorizedRequest, selectedSellerId]);
 
-  const loadPreview = useCallback(async () => {
+  const loadAttendance = useCallback(async () => {
     if (!selectedSellerId) return;
-    setLoadingPreview(true);
+    setLoadingAttendance(true);
     setErrorMsg(null);
+    const targetDays = Math.max(1, Number(targetWorkingDaysInput) || 20);
     try {
-      const pctNum = Math.max(0, Math.min(100, Number(commissionPct) || 0));
       const params = new URLSearchParams({
         sellerId: selectedSellerId,
-        periodType,
-        anchorDate,
-        commissionPct: String(pctNum),
+        month: selectedMonth,
+        targetWorkingDays: String(targetDays),
       });
-      const data = await authorizedRequest<PayoutPreviewResponse>(
-        `/seller-payouts/preview?${params.toString()}`,
+      const data = await authorizedRequest<SellerAttendanceSummary>(
+        `/seller-attendance?${params.toString()}`,
       );
-      setPreview(data);
-    } catch (err) {
-      setPreview(null);
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Error al consultar las ventas del período.',
-      );
+      if (data?.targetWorkingDays && data.targetWorkingDays > 0) {
+        setTargetWorkingDaysInput(String(data.targetWorkingDays));
+      }
+      const rows = buildCurrentDayRecord(anchorDate, data?.records);
+      setAttendanceDays(rows);
+      const absentCount =
+        typeof data?.daysAbsent === 'number'
+          ? data.daysAbsent
+          : rows.filter((r) => r.status === 'ABSENT').length;
+      setManualAbsencesInput(String(absentCount));
+    } catch {
+      const fallbackRows = buildCurrentDayRecord(anchorDate);
+      setAttendanceDays(fallbackRows);
     } finally {
-      setLoadingPreview(false);
+      setLoadingAttendance(false);
     }
-  }, [authorizedRequest, selectedSellerId, periodType, anchorDate, commissionPct]);
+  }, [authorizedRequest, selectedSellerId, selectedMonth, targetWorkingDaysInput]);
 
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
@@ -360,8 +420,8 @@ export function SellerPayoutsPage({
       if (selectedSellerId) {
         params.set('sellerId', selectedSellerId);
       }
-      const res = await authorizedRequest<{ data?: SellerPayoutRecord[] }>(
-        `/seller-payouts?${params.toString()}`,
+      const res = await authorizedRequest<{ data?: SellerSalaryPayoutRecord[] }>(
+        `/seller-salary-payouts?${params.toString()}`,
       );
       setHistory(res?.data ?? []);
     } catch {
@@ -372,10 +432,10 @@ export function SellerPayoutsPage({
   }, [authorizedRequest, selectedSellerId]);
 
   const handleOpenReceipt = useCallback(
-    async (payout: SellerPayoutRecord) => {
+    async (payout: SellerSalaryPayoutRecord) => {
       try {
-        const detailed = await authorizedRequest<SellerPayoutRecord>(
-          `/seller-payouts/${payout.id}`,
+        const detailed = await authorizedRequest<SellerSalaryPayoutRecord>(
+          `/seller-salary-payouts/${payout.id}`,
         );
         setReceiptPayout(detailed);
       } catch {
@@ -386,15 +446,19 @@ export function SellerPayoutsPage({
   );
 
   useEffect(() => {
-    loadSellers();
+    void loadSellers();
   }, [loadSellers]);
 
   useEffect(() => {
-    if (selectedSellerId) {
-      loadPreview();
-      loadHistory();
+    if (!selectedSellerId) return;
+    const sellerObj = sellers.find((s) => s.id === selectedSellerId);
+    const sellerSalary = getSellerBaseSalary(sellerObj);
+    if (sellerSalary > 0) {
+      setMonthlySalaryInput(String(sellerSalary));
     }
-  }, [selectedSellerId, periodType, anchorDate, loadPreview, loadHistory]);
+    void loadAttendance();
+    void loadHistory();
+  }, [selectedSellerId, selectedMonth, anchorDate, sellers, loadAttendance, loadHistory]);
 
   const filteredSellers = useMemo(() => {
     const q = sellerSearch.trim().toLowerCase();
@@ -404,28 +468,145 @@ export function SellerPayoutsPage({
     );
   }, [sellers, sellerSearch]);
 
-  const allPeriodOrders = useMemo(() => {
-    if (!preview) return [];
-    const combined: PayoutOrderItem[] = [
-      ...(preview.pendingOrders ?? []),
-      ...(preview.paidOrders ?? []),
-    ];
-    combined.sort((a, b) => {
-      const da = new Date(a.confirmedAt ?? a.orderDate).getTime();
-      const db = new Date(b.confirmedAt ?? b.orderDate).getTime();
-      return da - db;
-    });
-    if (statusFilter === 'ALL') return combined;
-    return combined.filter((o) => o.sellerCommissionStatus === statusFilter);
-  }, [preview, statusFilter]);
+  const selectedSeller = useMemo(
+    () => sellers.find((s) => s.id === selectedSellerId),
+    [sellers, selectedSellerId],
+  );
+
+  // Cálculo de sueldo fijo (base 20 días al mes): solo descuenta faltas/medios días registrados
+  const salaryCalc = useMemo(() => {
+    const monthlySalary = Math.max(0, Number(monthlySalaryInput) || 0);
+    const targetWorkingDays = Math.max(1, Number(targetWorkingDaysInput) || 20);
+    const dailyRate = monthlySalary / targetWorkingDays;
+
+    let daysAbsent = 0;
+    let halfDays = 0;
+    let justifiedDays = 0;
+    let deductedDays = 0;
+
+    if (attendanceMode === 'QUICK') {
+      const rawAbsent = Math.max(0, Number(manualAbsencesInput) || 0);
+      daysAbsent = Math.min(targetWorkingDays, rawAbsent);
+      deductedDays = daysAbsent;
+    } else {
+      daysAbsent = attendanceDays.filter((d) => d.status === 'ABSENT').length;
+      halfDays = attendanceDays.filter((d) => d.status === 'HALF_DAY').length;
+      justifiedDays = attendanceDays.filter((d) => d.status === 'JUSTIFIED').length;
+      deductedDays = daysAbsent + halfDays * 0.5;
+    }
+
+    const clampedDeductedDays = Math.min(targetWorkingDays, deductedDays);
+    const daysWorked = Math.max(0, targetWorkingDays - clampedDeductedDays);
+    const deductionAmount = Number((clampedDeductedDays * dailyRate).toFixed(2));
+    const netSalaryAmount = Math.max(
+      0,
+      Number((monthlySalary - deductionAmount).toFixed(2)),
+    );
+
+    return {
+      monthlySalary,
+      targetWorkingDays,
+      dailyRate,
+      daysWorked,
+      daysAbsent,
+      halfDays,
+      justifiedDays,
+      deductedDays: clampedDeductedDays,
+      deductionAmount,
+      netSalaryAmount,
+    };
+  }, [
+    monthlySalaryInput,
+    targetWorkingDaysInput,
+    attendanceMode,
+    manualAbsencesInput,
+    attendanceDays,
+  ]);
+
+  const handleSetDayStatus = (dateStr: string, status: AttendanceDayStatus) => {
+    setAttendanceMode('CALENDAR');
+    setAttendanceDays((prev) =>
+      prev.map((row) =>
+        row.date === dateStr
+          ? {
+              ...row,
+              status,
+              workedWeight:
+                status === 'ABSENT' ? 0 : status === 'HALF_DAY' ? 0.5 : 1,
+            }
+          : row,
+      ),
+    );
+  };
+
+  const handleDayNotesChange = (dateStr: string, noteText: string) => {
+    setAttendanceDays((prev) =>
+      prev.map((row) => (row.date === dateStr ? { ...row, notes: noteText } : row)),
+    );
+  };
+
+  const handleApplyQuickAbsences = (absencesVal: number) => {
+    setAttendanceMode('QUICK');
+    const clamped = Math.max(0, Math.min(salaryCalc.targetWorkingDays, absencesVal));
+    setManualAbsencesInput(String(clamped));
+    setAttendanceDays((prev) =>
+      prev.map((row, index) => {
+        const isAbsent = index >= prev.length - Math.floor(clamped) && index < prev.length;
+        const status: AttendanceDayStatus = isAbsent ? 'ABSENT' : 'PRESENT';
+        return {
+          ...row,
+          status,
+          workedWeight: isAbsent ? 0 : 1,
+        };
+      }),
+    );
+  };
+
+  const handleSaveAttendance = async () => {
+    if (!selectedSellerId) {
+      setErrorMsg('Seleccione un vendedor antes de guardar la asistencia.');
+      return;
+    }
+    setSavingAttendance(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await authorizedRequest('/seller-attendance', {
+        method: 'POST',
+        body: JSON.stringify({
+          sellerId: selectedSellerId,
+          month: selectedMonth,
+          targetWorkingDays: salaryCalc.targetWorkingDays,
+          daysWorked: salaryCalc.daysWorked,
+          daysAbsent: salaryCalc.daysAbsent,
+          records: attendanceDays,
+        }),
+      });
+      setSuccessMsg(
+        `Asistencia de ${getSellerDisplayName(selectedSeller)} (${selectedMonth}) guardada: ${formatDays(salaryCalc.daysWorked)} de ${salaryCalc.targetWorkingDays} días trabajados (${formatDays(salaryCalc.daysAbsent)} falta(s)).`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo guardar la asistencia en el servidor.',
+      );
+    } finally {
+      setSavingAttendance(false);
+    }
+  };
+
+  const visibleAttendanceDays = useMemo(() => {
+    if (attendanceFilter === 'ALL') return attendanceDays;
+    return attendanceDays.filter((d) => d.status === attendanceFilter);
+  }, [attendanceDays, attendanceFilter]);
 
   const handleConfirmPayout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSellerId) return;
 
-    const pctNum = Number(commissionPct);
-    if (Number.isNaN(pctNum) || pctNum < 0 || pctNum > 100) {
-      setErrorMsg('El porcentaje de pago debe estar entre 0% y 100%.');
+    if (salaryCalc.monthlySalary <= 0) {
+      setErrorMsg('Ingrese un sueldo mensual válido mayor a 0.');
       return;
     }
 
@@ -434,19 +615,32 @@ export function SellerPayoutsPage({
     setSuccessMsg(null);
 
     try {
-      const created = await authorizedRequest<SellerPayoutRecord>(
-        '/seller-payouts',
+      const payload = {
+        sellerId: selectedSellerId,
+        compensationType: 'FIXED_SALARY',
+        periodType,
+        anchorDate,
+        month: selectedMonth,
+        monthlySalary: salaryCalc.monthlySalary,
+        targetWorkingDays: salaryCalc.targetWorkingDays,
+        daysWorked: salaryCalc.daysWorked,
+        daysAbsent: salaryCalc.daysAbsent,
+        dailyRate: Number(salaryCalc.dailyRate.toFixed(2)),
+        deductionAmount: salaryCalc.deductionAmount,
+        netSalaryAmount: salaryCalc.netSalaryAmount,
+        paymentMethod,
+        reference: reference.trim() || undefined,
+        notes: notes.trim() || undefined,
+        attendanceRecords: attendanceDays,
+      };
+
+      // Sin fallback local: si el servidor rechaza el pago, se muestra el error
+      // real en vez de emitir un recibo falso que nunca se guardó.
+      const created = await authorizedRequest<SellerSalaryPayoutRecord>(
+        '/seller-salary-payouts',
         {
           method: 'POST',
-          body: JSON.stringify({
-            sellerId: selectedSellerId,
-            periodType,
-            anchorDate,
-            commissionPct: pctNum,
-            paymentMethod,
-            reference: reference.trim() || undefined,
-            notes: notes.trim() || undefined,
-          }),
+          body: JSON.stringify(payload),
         },
       );
 
@@ -455,9 +649,9 @@ export function SellerPayoutsPage({
       setNotes('');
       setReceiptPayout(created);
       setSuccessMsg(
-        `Liquidación ${created.code} registrada por Bs ${formatMoney(created.commissionAmount)} (${formatMoney(created.commissionPct)}% sobre Bs ${formatMoney(created.salesTotal)}). Recibo generado para constancia del vendedor.`,
+        `Pago de sueldo ${created.code} registrado por Bs ${formatMoney(created.netSalaryAmount)} (${formatDays(created.daysWorked)}/${created.targetWorkingDays} días trabajados; descuento por faltas: Bs ${formatMoney(created.deductionAmount)}).`,
       );
-      await Promise.all([loadPreview(), loadHistory()]);
+      await Promise.all([loadAttendance(), loadHistory()]);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'No se pudo registrar el pago al vendedor.',
@@ -467,8 +661,6 @@ export function SellerPayoutsPage({
     }
   };
 
-  const pendingCount = Number(preview?.summary.pendingCount ?? 0);
-
   return (
     <div className="space-y-6 p-4 md:p-6">
       {/* Encabezado */}
@@ -476,43 +668,57 @@ export function SellerPayoutsPage({
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             <Wallet className="h-6 w-6 text-emerald-600" />
-            Pago a Vendedores y Comisiones
+            Pago a Vendedores · Sueldo Fijo y Asistencia
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Filtra ventas por vendedor, selecciona jornada, semana o mes, define el porcentaje y registra pagos con recibo de constancia.
+            Política de sueldo fijo mensual por asistencia: cálculo base de {salaryCalc.targetWorkingDays} días trabajados al mes con descuento proporcional por faltas.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowMonthlyReport((prev) => !prev)}
+            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <FileText className="h-4 w-4 text-emerald-600" />
+            {showMonthlyReport ? 'Ocultar reporte' : 'Ver reporte'}
+          </button>
+          <a
+            href="/dashboard/asistencia"
+            className="inline-flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800 shadow-sm hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
+          >
+            <QrCode className="h-4 w-4 text-emerald-600" />
+            Escanear QR / Credenciales
+          </a>
           <ExportExcelButton
-            path="/seller-payouts/export"
+            path="/seller-salary-payouts/export"
             params={{
               sellerId: selectedSellerId || undefined,
-              periodType,
             }}
-            fallbackFilename="liquidaciones-vendedores.xlsx"
+            fallbackFilename="sueldos-asistencia-vendedores.xlsx"
           />
           <button
             type="button"
             onClick={() => {
-              loadPreview();
-              loadHistory();
+              void loadAttendance();
+              void loadHistory();
             }}
-            disabled={loadingPreview || !selectedSellerId}
+            disabled={loadingAttendance || !selectedSellerId}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
-            <RefreshCw className={`h-4 w-4 ${loadingPreview ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-4 w-4 ${loadingAttendance ? 'animate-spin' : ''}`} />
             Actualizar
           </button>
 
           <button
             type="button"
             onClick={() => setIsPayModalOpen(true)}
-            disabled={!preview || pendingCount === 0 || submittingPayout}
+            disabled={!selectedSellerId || salaryCalc.monthlySalary <= 0 || submittingPayout}
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <BadgeCheck className="h-4 w-4" />
-            Pagar {formatPeriodLabel(periodType)} ({pendingCount})
+            Pagar Sueldo (Bs {formatMoney(salaryCalc.netSalaryAmount)})
           </button>
         </div>
       </div>
@@ -539,15 +745,15 @@ export function SellerPayoutsPage({
         </div>
       )}
 
-      {/* Filtros principales */}
+      {/* Parámetros de sueldo fijo y días laborales */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-700 dark:text-slate-200">
           <Filter className="h-4 w-4 text-slate-500" />
-          Parámetros de liquidación
+          Parámetros de sueldo fijo y período de asistencia
         </div>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-5">
-          {/* Buscador + Selector de Vendedor */}
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-6">
+          {/* Vendedor */}
           <div className="space-y-1.5 lg:col-span-2">
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
               Vendedor
@@ -581,40 +787,55 @@ export function SellerPayoutsPage({
             </div>
           </div>
 
-          {/* Período */}
+          {/* Sueldo fijo mensual */}
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">
-              Período a pagar
+              Sueldo fijo mensual (Bs)
             </label>
-            <div className="grid grid-cols-3 rounded-lg border border-slate-300 p-0.5 dark:border-slate-700">
-              {(
-                [
-                  { id: 'DAY', label: 'Jornada' },
-                  { id: 'WEEK', label: 'Semana' },
-                  { id: 'MONTH', label: 'Mes' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setPeriodType(item.id)}
-                  className={`rounded-md py-1.5 text-xs font-semibold transition ${
-                    periodType === item.id
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={monthlySalaryInput}
+              onChange={(e) => setMonthlySalaryInput(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
           </div>
 
-          {/* Fecha de referencia */}
+          {/* Días trabajados base al mes (ej. 20) */}
+          <div className="space-y-1.5">
+            <label className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
+              <span>Días base al mes</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setTargetWorkingDaysInput('20');
+                }}
+                className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+              >
+                20 días
+              </button>
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={31}
+              step="1"
+              value={targetWorkingDaysInput}
+              onChange={(e) => {
+                const nextVal = e.target.value;
+                setTargetWorkingDaysInput(nextVal);
+
+              }}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
+          </div>
+
+          {/* Fecha de referencia / mes */}
           <div className="space-y-1.5">
             <label className="flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400">
               <CalendarDays className="h-3.5 w-3.5" />
-              Fecha de referencia
+              Fecha / Mes ({selectedMonth})
             </label>
             <input
               type="date"
@@ -624,258 +845,255 @@ export function SellerPayoutsPage({
             />
           </div>
 
-          {/* Porcentaje configurable */}
+          {/* Faltas rápidas */}
           <div className="space-y-1.5">
             <label className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
-              <span className="flex items-center gap-1">
-                <Percent className="h-3.5 w-3.5" />
-                Porcentaje (%)
+              <span>Faltas en el mes</span>
+              <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                Bs {formatMoney(salaryCalc.dailyRate)}/día
               </span>
-              <div className="flex gap-1">
-                {[5, 10, 15].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setCommissionPct(String(preset))}
-                    className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                  >
-                    {preset}%
-                  </button>
-                ))}
-              </div>
             </label>
-            <div className="flex gap-2">
-              <input
-                type="number"
-                min={0}
-                max={100}
-                step="0.01"
-                value={commissionPct}
-                onChange={(e) => setCommissionPct(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-              <button
-                type="button"
-                onClick={loadPreview}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                Calcular
-              </button>
-            </div>
+            <input
+              type="number"
+              min={0}
+              max={salaryCalc.targetWorkingDays}
+              step="0.5"
+              value={
+                attendanceMode === 'QUICK'
+                  ? manualAbsencesInput
+                  : formatDays(salaryCalc.deductedDays)
+              }
+              onChange={(e) => handleApplyQuickAbsences(Number(e.target.value) || 0)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            />
           </div>
         </div>
 
-        {preview && (
+        {selectedSeller && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
             <span className="flex items-center gap-1.5">
               <UserCheck className="h-4 w-4 text-emerald-600" />
               Vendedor:{' '}
               <strong className="text-slate-800 dark:text-slate-200">
-                {getSellerDisplayName(preview.seller)}
+                {getSellerDisplayName(selectedSeller)}
               </strong>
             </span>
             <span>
-              Rango ({formatPeriodLabel(preview.periodType)}):{' '}
+              Fórmula: Bs {formatMoney(salaryCalc.monthlySalary)} ÷{' '}
+              {salaryCalc.targetWorkingDays} días ={' '}
               <strong className="text-slate-800 dark:text-slate-200">
-                {formatDateTime(preview.periodStart)} — {formatDateTime(preview.periodEnd)}
+                Bs {formatMoney(salaryCalc.dailyRate)}/día
+              </strong>{' '}
+              · Descuento por {formatDays(salaryCalc.deductedDays)} día(s) no trabajado(s):{' '}
+              <strong className="text-rose-600 dark:text-rose-400">
+                -Bs {formatMoney(salaryCalc.deductionAmount)}
               </strong>
             </span>
           </div>
         )}
       </div>
 
-      {/* Tarjetas de resumen */}
+      {/* Reporte de cálculo mensual a solicitud del administrador */}
+      {showMonthlyReport && (
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 dark:border-amber-900/60 dark:bg-amber-950/20">
-          <div className="flex items-center justify-between text-xs font-medium text-amber-800 dark:text-amber-300">
-            <span>Ventas Pendientes</span>
-            <Clock className="h-4 w-4" />
+        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
+            <span>Días Trabajados</span>
+            <CalendarCheck className="h-4 w-4 text-emerald-600" />
           </div>
-          <p className="mt-2 text-2xl font-bold text-amber-950 dark:text-amber-100">
-            Bs {formatMoney(preview?.summary.pendingSalesTotal)}
+          <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
+            {formatDays(salaryCalc.daysWorked)} / {salaryCalc.targetWorkingDays} días
           </p>
-          <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
-            {preview?.summary.pendingCount ?? 0} venta(s) por pagar al vendedor
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Tarifa diaria: Bs {formatMoney(salaryCalc.dailyRate)}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-4 dark:border-rose-900/60 dark:bg-rose-950/20">
+          <div className="flex items-center justify-between text-xs font-medium text-rose-800 dark:text-rose-300">
+            <span>Días Faltados y Descuento</span>
+            <CalendarOff className="h-4 w-4" />
+          </div>
+          <p className="mt-2 text-2xl font-bold text-rose-950 dark:text-rose-100">
+            -Bs {formatMoney(salaryCalc.deductionAmount)}
+          </p>
+          <p className="mt-1 text-xs text-rose-700 dark:text-rose-400">
+            {formatDays(salaryCalc.deductedDays)} día(s) descontados sobre{' '}
+            {salaryCalc.targetWorkingDays} días
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
+            <span>Sueldo Mensual Base</span>
+            <Clock className="h-4 w-4 text-blue-600" />
+          </div>
+          <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
+            Bs {formatMoney(salaryCalc.monthlySalary)}
+          </p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Mes de referencia: {selectedMonth}
           </p>
         </div>
 
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 dark:border-emerald-900/60 dark:bg-emerald-950/20">
           <div className="flex items-center justify-between text-xs font-medium text-emerald-800 dark:text-emerald-300">
-            <span>A Pagar ({formatMoney(preview?.commissionPct ?? commissionPct)}%)</span>
+            <span>Sueldo Neto a Pagar</span>
             <DollarSign className="h-4 w-4" />
           </div>
           <p className="mt-2 text-2xl font-bold text-emerald-950 dark:text-emerald-100">
-            Bs {formatMoney(preview?.summary.estimatedCommissionTotal)}
+            Bs {formatMoney(salaryCalc.netSalaryAmount)}
           </p>
           <p className="mt-1 text-xs text-emerald-700 dark:text-emerald-400">
-            Calculado sobre ventas pendientes del período
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
-            <span>Ventas Ya Pagadas</span>
-            <CheckCircle2 className="h-4 w-4 text-blue-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Bs {formatMoney(preview?.summary.paidSalesTotal)}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {preview?.summary.paidCount ?? 0} venta(s) ya liquidadas
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-400">
-            <span>Comisión Ya Pagada</span>
-            <BadgeCheck className="h-4 w-4 text-emerald-600" />
-          </div>
-          <p className="mt-2 text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Bs {formatMoney(preview?.summary.alreadyPaidCommissionTotal)}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            En el período consultado
+            {formatDays(salaryCalc.daysWorked)} días efectivos × Bs{' '}
+            {formatMoney(salaryCalc.dailyRate)}
           </p>
         </div>
       </div>
+      )}
 
-      {/* Tabla de ventas del período */}
+      {/* Registro de asistencia del día actual */}
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
           <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Ventas confirmadas del período
+            <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900 dark:text-slate-100">
+              <Users className="h-4 w-4 text-emerald-600" />
+              Registro de asistencia del día ({anchorDate})
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Cada venta muestra si su pago/comisión al vendedor está pendiente o ya fue pagado.
+              Registre la asistencia del día seleccionado. El descuento se calcula sobre {salaryCalc.targetWorkingDays} días trabajados al mes.
             </p>
           </div>
 
-          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
-            {(
-              [
-                { key: 'ALL', label: 'Todas' },
-                { key: 'PENDING', label: 'Pendientes' },
-                { key: 'PAID', label: 'Pagadas' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setStatusFilter(tab.key)}
-                className={`rounded-md px-3 py-1 text-xs font-medium transition ${
-                  statusFilter === tab.key
-                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+          <button
+            type="button"
+            onClick={() => void handleSaveAttendance()}
+            disabled={savingAttendance || !selectedSellerId}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-700"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {savingAttendance ? 'Guardando...' : 'Guardar asistencia del día'}
+          </button>
+        </div>
+
+        {loadingAttendance ? (
+          <div className="p-6 text-center text-sm text-slate-500">
+            Cargando asistencia del día...
           </div>
-        </div>
+        ) : (
+          (() => {
+            const currentDay = attendanceDays[0] ?? {
+              date: anchorDate,
+              dayLabel: 'Hoy',
+              status: 'PRESENT' as AttendanceDayStatus,
+              notes: '',
+              workedWeight: 1,
+            };
+            const impact =
+              currentDay.status === 'ABSENT'
+                ? -salaryCalc.dailyRate
+                : currentDay.status === 'HALF_DAY'
+                  ? -salaryCalc.dailyRate * 0.5
+                  : 0;
 
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-slate-200 text-sm dark:divide-slate-800">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
-              <tr>
-                <th className="px-4 py-3 text-left">Venta</th>
-                <th className="px-4 py-3 text-left">Fecha</th>
-                <th className="px-4 py-3 text-left">Cliente</th>
-                <th className="px-4 py-3 text-right">Total Venta</th>
-                <th className="px-4 py-3 text-right">% Aplicado</th>
-                <th className="px-4 py-3 text-right">Monto Vendedor</th>
-                <th className="px-4 py-3 text-center">Estado Vendedor</th>
-                <th className="px-4 py-3 text-left">Liquidación</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {loadingPreview ? (
-                <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
-                    Cargando ventas del período...
-                  </td>
-                </tr>
-              ) : allPeriodOrders.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
-                    No hay ventas confirmadas para este vendedor en el período seleccionado.
-                  </td>
-                </tr>
-              ) : (
-                allPeriodOrders.map((order) => {
-                  const isPaid = order.sellerCommissionStatus === 'PAID';
-                  const pctDisplay = isPaid
-                    ? order.sellerCommissionPct
-                    : order.estimatedCommissionPct ?? commissionPct;
-                  const amountDisplay = isPaid
-                    ? order.sellerCommissionAmount
-                    : order.estimatedCommissionAmount ??
-                      (Number(order.total) * (Number(commissionPct) || 0)) / 100;
+            return (
+              <div className="grid grid-cols-1 items-center gap-4 p-4 md:grid-cols-12">
+                <div className="md:col-span-3">
+                  <span className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                    Fecha del registro
+                  </span>
+                  <p className="mt-0.5 text-base font-bold text-slate-900 dark:text-slate-100">
+                    {currentDay.date}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {currentDay.dayLabel}
+                  </p>
+                </div>
 
-                  return (
-                    <tr
-                      key={order.id}
-                      className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
-                        {order.code}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
-                        {formatDateTime(order.confirmedAt ?? order.orderDate)}
-                      </td>
-                      <td className="px-4 py-3 text-slate-700 dark:text-slate-300">
-                        {order.customer?.legalName ||
-                          order.customer?.tradeName ||
-                          'Cliente general'}
-                      </td>
-                      <td className="px-4 py-3 text-right font-semibold text-slate-900 dark:text-slate-100">
-                        Bs {formatMoney(order.total)}
-                      </td>
-                      <td className="px-4 py-3 text-right text-slate-600 dark:text-slate-400">
-                        {formatMoney(pctDisplay)}%
-                      </td>
-                      <td className="px-4 py-3 text-right font-semibold text-emerald-700 dark:text-emerald-400">
-                        Bs {formatMoney(amountDisplay)}
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        {isPaid ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-300">
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            Pagada al vendedor
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
-                            <Clock className="h-3.5 w-3.5" />
-                            Pendiente
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
-                        {order.sellerPayout?.code ? (
-                          <span className="font-medium text-slate-700 dark:text-slate-300">
-                            {order.sellerPayout.code}
-                          </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                <div className="md:col-span-5">
+                  <span className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-400">
+                    Estado de hoy
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        {
+                          id: 'PRESENT',
+                          label: 'Asistió',
+                          activeCls: 'bg-emerald-600 text-white border-emerald-600',
+                        },
+                        {
+                          id: 'ABSENT',
+                          label: 'Faltó',
+                          activeCls: 'bg-rose-600 text-white border-rose-600',
+                        },
+                        {
+                          id: 'HALF_DAY',
+                          label: 'Medio día',
+                          activeCls: 'bg-amber-500 text-white border-amber-500',
+                        },
+                        {
+                          id: 'JUSTIFIED',
+                          label: 'Justificada',
+                          activeCls: 'bg-sky-600 text-white border-sky-600',
+                        },
+                      ] as const
+                    ).map((btn) => (
+                      <button
+                        key={btn.id}
+                        type="button"
+                        onClick={() => handleSetDayStatus(currentDay.date, btn.id)}
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                          currentDay.status === btn.id
+                            ? btn.activeCls
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="md:col-span-4">
+                  <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                    <label htmlFor="daily-attendance-notes">Observación del día</label>
+                    <span className="font-semibold">
+                      {impact < 0 ? (
+                        <span className="text-rose-600 dark:text-rose-400">
+                          Desc.: -Bs {formatMoney(Math.abs(impact))}
+                        </span>
+                      ) : (
+                        <span className="text-emerald-700 dark:text-emerald-400">
+                          Sin descuento
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <input
+                    id="daily-attendance-notes"
+                    type="text"
+                    value={currentDay.notes ?? ''}
+                    onChange={(e) =>
+                      handleDayNotesChange(currentDay.date, e.target.value)
+                    }
+                    placeholder="Motivo o nota de hoy..."
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+            );
+          })()
+        )}
       </div>
 
-      {/* Historial de liquidaciones */}
+      {/* Historial de pagos de sueldo */}
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 p-4 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <History className="h-4 w-4 text-slate-500" />
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Historial de liquidaciones registradas
+              Historial de pagos de sueldo registrados
             </h2>
           </div>
           {loadingHistory && (
@@ -891,11 +1109,11 @@ export function SellerPayoutsPage({
                 <th className="px-4 py-3 text-left">Fecha Pago</th>
                 <th className="px-4 py-3 text-left">Vendedor</th>
                 <th className="px-4 py-3 text-left">Período</th>
-                <th className="px-4 py-3 text-right">Ventas</th>
-                <th className="px-4 py-3 text-right">%</th>
-                <th className="px-4 py-3 text-right">Pagado</th>
+                <th className="px-4 py-3 text-right">Sueldo Base</th>
+                <th className="px-4 py-3 text-center">Días Trab.</th>
+                <th className="px-4 py-3 text-right">Descuento</th>
+                <th className="px-4 py-3 text-right">Neto Pagado</th>
                 <th className="px-4 py-3 text-center">Método</th>
-                <th className="px-4 py-3 text-left">Referencia</th>
                 <th className="px-4 py-3 text-right">Constancia</th>
               </tr>
             </thead>
@@ -903,7 +1121,7 @@ export function SellerPayoutsPage({
               {history.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="px-4 py-6 text-center text-slate-500">
-                    No hay liquidaciones registradas aún.
+                    No hay pagos de sueldo registrados aún.
                   </td>
                 </tr>
               ) : (
@@ -922,19 +1140,19 @@ export function SellerPayoutsPage({
                       {formatPeriodLabel(item.periodType)}
                     </td>
                     <td className="px-4 py-3 text-right text-slate-700 dark:text-slate-300">
-                      Bs {formatMoney(item.salesTotal)}
+                      Bs {formatMoney(item.monthlySalary)}
                     </td>
-                    <td className="px-4 py-3 text-right text-slate-600 dark:text-slate-400">
-                      {formatMoney(item.commissionPct)}%
+                    <td className="px-4 py-3 text-center text-xs font-medium text-slate-700 dark:text-slate-300">
+                      {formatDays(item.daysWorked)} / {item.targetWorkingDays || 20}
+                    </td>
+                    <td className="px-4 py-3 text-right text-rose-600 dark:text-rose-400">
+                      -Bs {formatMoney(item.deductionAmount)}
                     </td>
                     <td className="px-4 py-3 text-right font-semibold text-emerald-700 dark:text-emerald-400">
-                      Bs {formatMoney(item.commissionAmount)}
+                      Bs {formatMoney(item.netSalaryAmount)}
                     </td>
                     <td className="px-4 py-3 text-center text-xs font-medium">
                       {item.paymentMethod === 'QR' ? 'QR' : 'Efectivo'}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
-                      {item.reference || '—'}
                     </td>
                     <td className="px-4 py-3 text-right">
                       <button
@@ -954,16 +1172,19 @@ export function SellerPayoutsPage({
         </div>
       </div>
 
-      {/* Modal de confirmación de pago al vendedor */}
-      {isPayModalOpen && preview && (
+      {/* Modal de confirmación de pago de sueldo */}
+      {isPayModalOpen && selectedSeller && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-              Confirmar Pago al Vendedor
+              Confirmar Pago de Sueldo
             </h3>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Las {preview.summary.pendingCount} venta(s) pendientes del período pasarán a{' '}
-              <strong>Pagada al vendedor</strong> y se emitirá el recibo de constancia.
+              Se registrará el pago en función de{' '}
+              <strong>
+                {formatDays(salaryCalc.daysWorked)} de {salaryCalc.targetWorkingDays} días
+              </strong>{' '}
+              trabajados y se emitirá el recibo de constancia.
             </p>
 
             <form onSubmit={handleConfirmPayout} className="mt-4 space-y-4">
@@ -971,30 +1192,32 @@ export function SellerPayoutsPage({
                 <div className="flex justify-between py-1">
                   <span className="text-slate-500">Vendedor:</span>
                   <span className="font-medium text-slate-900 dark:text-slate-100">
-                    {getSellerDisplayName(preview.seller)}
+                    {getSellerDisplayName(selectedSeller)}
                   </span>
                 </div>
                 <div className="flex justify-between py-1">
-                  <span className="text-slate-500">Período:</span>
+                  <span className="text-slate-500">Sueldo mensual base:</span>
                   <span className="font-medium text-slate-900 dark:text-slate-100">
-                    {formatPeriodLabel(preview.periodType)}
+                    Bs {formatMoney(salaryCalc.monthlySalary)}
                   </span>
                 </div>
                 <div className="flex justify-between py-1">
-                  <span className="text-slate-500">Ventas pendientes:</span>
+                  <span className="text-slate-500">Días trabajados / base:</span>
                   <span className="font-medium text-slate-900 dark:text-slate-100">
-                    Bs {formatMoney(preview.summary.pendingSalesTotal)}
+                    {formatDays(salaryCalc.daysWorked)} / {salaryCalc.targetWorkingDays} días
                   </span>
                 </div>
                 <div className="flex justify-between py-1">
-                  <span className="text-slate-500">Porcentaje:</span>
-                  <span className="font-medium text-slate-900 dark:text-slate-100">
-                    {formatMoney(commissionPct)}%
+                  <span className="text-slate-500">
+                    Descuento ({formatDays(salaryCalc.deductedDays)} día(s)):
+                  </span>
+                  <span className="font-medium text-rose-600 dark:text-rose-400">
+                    -Bs {formatMoney(salaryCalc.deductionAmount)}
                   </span>
                 </div>
                 <div className="mt-1 flex justify-between border-t border-slate-200 pt-2 text-base font-bold text-emerald-700 dark:border-slate-700 dark:text-emerald-400">
-                  <span>Total a pagar:</span>
-                  <span>Bs {formatMoney(preview.summary.estimatedCommissionTotal)}</span>
+                  <span>Total neto a pagar:</span>
+                  <span>Bs {formatMoney(salaryCalc.netSalaryAmount)}</span>
                 </div>
               </div>
 
@@ -1020,7 +1243,7 @@ export function SellerPayoutsPage({
                   type="text"
                   value={reference}
                   onChange={(e) => setReference(e.target.value)}
-                  placeholder="Ej. Recibo #045 o comprobante QR"
+                  placeholder="Ej. Planilla #045 o comprobante QR"
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
@@ -1033,7 +1256,7 @@ export function SellerPayoutsPage({
                   rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Notas adicionales de la liquidación..."
+                  placeholder="Notas de asistencia o pago..."
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
@@ -1067,10 +1290,10 @@ export function SellerPayoutsPage({
             <div className="flex items-start justify-between border-b border-slate-200 pb-4 dark:border-slate-800">
               <div>
                 <p className="text-xs font-bold uppercase tracking-widest text-emerald-700 dark:text-emerald-400">
-                  EUMAQUIMIN · Constancia de Pago a Vendedor
+                  EUMAQUIMIN · Constancia de Pago de Sueldo
                 </p>
                 <h3 className="mt-1 text-xl font-bold text-slate-900 dark:text-slate-100">
-                  Recibo de Liquidación {receiptPayout.code}
+                  Recibo de Pago {receiptPayout.code}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Emitido el {formatDateTime(receiptPayout.createdAt)}
@@ -1105,16 +1328,16 @@ export function SellerPayoutsPage({
                 </p>
               </div>
               <div>
-                <span className="text-slate-500">Período liquidado:</span>
+                <span className="text-slate-500">Período:</span>
                 <p className="font-semibold text-slate-900 dark:text-slate-100">
                   {formatPeriodLabel(receiptPayout.periodType)}
                 </p>
               </div>
               <div>
-                <span className="text-slate-500">Rango del período:</span>
+                <span className="text-slate-500">Asistencia registrada:</span>
                 <p className="font-medium text-slate-800 dark:text-slate-200">
-                  {formatDateTime(receiptPayout.periodStart)} —{' '}
-                  {formatDateTime(receiptPayout.periodEnd)}
+                  {formatDays(receiptPayout.daysWorked)} de{' '}
+                  {receiptPayout.targetWorkingDays || 20} días trabajados
                 </p>
               </div>
               <div>
@@ -1126,56 +1349,28 @@ export function SellerPayoutsPage({
               </div>
             </div>
 
-            {receiptPayout.orders && receiptPayout.orders.length > 0 && (
-              <div className="mt-4">
-                <h4 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Detalle de ventas incluidas ({receiptPayout.orders.length})
-                </h4>
-                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                  <table className="min-w-full divide-y divide-slate-200 text-xs dark:divide-slate-800">
-                    <thead className="bg-slate-50 text-slate-500 dark:bg-slate-800/60">
-                      <tr>
-                        <th className="px-3 py-2 text-left">Venta</th>
-                        <th className="px-3 py-2 text-left">Cliente</th>
-                        <th className="px-3 py-2 text-right">Total</th>
-                        <th className="px-3 py-2 text-right">Comisión</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {receiptPayout.orders.map((ord) => (
-                        <tr key={ord.id}>
-                          <td className="px-3 py-2 font-medium">{ord.code}</td>
-                          <td className="px-3 py-2">
-                            {ord.customer?.legalName ||
-                              ord.customer?.tradeName ||
-                              'Cliente general'}
-                          </td>
-                          <td className="px-3 py-2 text-right">
-                            Bs {formatMoney(ord.total)}
-                          </td>
-                          <td className="px-3 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-400">
-                            Bs {formatMoney(ord.sellerCommissionAmount)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
             <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-sm dark:border-emerald-900 dark:bg-emerald-950/30">
               <div className="flex justify-between py-1">
-                <span className="text-slate-600 dark:text-slate-300">Total de ventas liquidadas:</span>
-                <span className="font-semibold">Bs {formatMoney(receiptPayout.salesTotal)}</span>
+                <span className="text-slate-600 dark:text-slate-300">Sueldo mensual base:</span>
+                <span className="font-semibold">Bs {formatMoney(receiptPayout.monthlySalary)}</span>
               </div>
               <div className="flex justify-between py-1">
-                <span className="text-slate-600 dark:text-slate-300">Porcentaje aplicado:</span>
-                <span className="font-semibold">{formatMoney(receiptPayout.commissionPct)}%</span>
+                <span className="text-slate-600 dark:text-slate-300">
+                  Tarifa por día ({receiptPayout.targetWorkingDays || 20} días):
+                </span>
+                <span className="font-semibold">Bs {formatMoney(receiptPayout.dailyRate)}</span>
+              </div>
+              <div className="flex justify-between py-1">
+                <span className="text-slate-600 dark:text-slate-300">
+                  Descuento por faltas ({formatDays(receiptPayout.daysAbsent)} día(s)):
+                </span>
+                <span className="font-semibold text-rose-600 dark:text-rose-400">
+                  -Bs {formatMoney(receiptPayout.deductionAmount)}
+                </span>
               </div>
               <div className="mt-1 flex justify-between border-t border-emerald-200 pt-2 text-base font-bold text-emerald-800 dark:border-emerald-800 dark:text-emerald-300">
-                <span>Monto pagado al vendedor:</span>
-                <span>Bs {formatMoney(receiptPayout.commissionAmount)}</span>
+                <span>Sueldo neto pagado:</span>
+                <span>Bs {formatMoney(receiptPayout.netSalaryAmount)}</span>
               </div>
             </div>
 
